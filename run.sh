@@ -524,7 +524,7 @@ show_simulation_start_banner() {
     local system_name="GROMACS MD Simulation"
 
     # Crear nombre del archivo de log
-    LOG_FILE="simulation_log_$(date +%Y%m%d_%H%M%S).log"
+    LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y%m%d_%H%M%S).log"
 
     # Banner para consola
     echo ""
@@ -704,7 +704,7 @@ log_message() {
 
     # Si no se ha inicializado el archivo de log, usar nombre por defecto
     if [ -z "$LOG_FILE" ]; then
-        LOG_FILE="simulation_log_$(date +%Y%m%d_%H%M%S).log"
+        LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y%m%d_%H%M%S).log"
     fi
 
     # Formatear timestamp
@@ -1843,7 +1843,7 @@ run_extend_mode() {
     cpt="$sim_dir/$name.cpt"
 
     SIMULATION_START_TIME=$(date +%s)
-    LOG_FILE="simulation_log_extend_$(date +%Y%m%d_%H%M%S).log"
+    LOG_FILE="$ROOT_DIR/simulation_log_extend_$(date +%Y%m%d_%H%M%S).log"
     : > "$LOG_FILE"
 
     log_message "INFO" "Modo extensión: $target (+$EXTEND_PS ps)"
