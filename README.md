@@ -20,6 +20,15 @@ Script de Bash que automatiza la ejecución de una cola de simulaciones de diná
 - **Reanudación segura** de simulaciones interrumpidas (checkpoint `.cpt`): si la reanudación falla, **no** se relanza desde cero ni se sobrescribe el `.tpr`
 - **Extracción de energías por nombre de término** (no por índice fijo), compatible con cualquier campo de fuerza o ensamble
 - **Salvaguarda de energías**: si `mdrun` ya terminó pero faltan los `.xvg`, solo se re-extraen las energías
+- **Sin `eval`**: los comandos de GROMACS (y el `--launcher`) se construyen como **arrays de Bash**; nombres con espacios o caracteres especiales viajan como argumentos literales, nunca como código
+- **`grompp` estricto**: sin `-maxwarn` por defecto, cualquier `WARNING` detiene la etapa y su diagnóstico se muestra y queda en el log. Aceptar advertencias exige `--maxwarn N --maxwarn-reason "..."` y el motivo se registra
+- **Estado real de cada simulación** (`COMPLETED` / `INTERRUPTED` / `FAILED`): se decide con el `.tpr`, el `.log` de `mdrun` (paso final alcanzado) y la coherencia con el `.mdp`, no por la mera existencia de archivos
+- **Continuidad entre etapas**: al crear una etapa nueva a partir de una dinámica anterior, `grompp` recibe `-t <etapa anterior>.cpt` cuando corresponde
+- **Dependencias entre etapas**: si una etapa falla, solo se bloquean las que dependen de ella (o toda la cola con `--stop-on-error`)
+- **Código de salida global** distinto de cero si algo falló (ver [Códigos de salida](#códigos-de-salida))
+- **Posprocesamiento separado**: un fallo de `gmx energy` no se confunde con un fallo de `mdrun` ni obliga a repetir una dinámica ya terminada
+- **Selección explícita de `Base/`**: exige un único `.top` y un único `.gro`, o se indican con `--top` / `--gro`
+- **Modo extensión** (`--extend`): amplía una simulación ya completada con `gmx convert-tpr -extend`
 - **Contador de advertencias real**: el resumen final cuenta cada `WARNING` registrado
 - **Logging completo** con banners y archivo de log con timestamp
 - **Barra adaptable** al ancho de la consola, incluso si se redimensiona durante la ejecución
@@ -135,7 +144,7 @@ Se registra después de **cada** simulación, ya sea ejecutada, saltada por esta
 [2026-01-15 14:30:05] [PROGRESO] Cola: 6/6 procesadas (100%) · ✓ 6  ✗ 0 · cola finalizada
 ```
 
-Como `✓` cuenta las exitosas y `✗` las fallidas, un `6/6` con errores no se confunde con un éxito total.
+Como `✓` cuenta las exitosas y `✗` las fallidas, un `6/6` con errores no se confunde con un éxito total. Si hay fallos solo de `gmx energy` se añade `⚠ N (solo gmx energy)`, y si hay etapas bloqueadas por dependencias, `⊘ N bloqueadas`.
 
 ### Cómo se calcula el paso actual
 
@@ -186,6 +195,8 @@ El ejecutable elegido se usa en **todos** los comandos del script (`grompp`, `md
 
 Si seleccionas un build MPI real sin `--launcher`, `mdrun` corre con 1 rank (el script lo avisa). Si pasas `-ntmpi` o `-nt` con un build MPI real, también avisa.
 
+El `--launcher` se **separa por espacios en un array de argumentos** (sin interpretar comillas ni caracteres de shell). Si necesitas argumentos con espacios o una lógica más compleja, usa un pequeño script envoltorio y pásalo como launcher.
+
 ## Flags de `mdrun`
 
 Todo lo que se escriba al lanzar el script y **no** sea una opción del propio script se pasa tal cual a `gmx mdrun`, en **todas** las simulaciones de la cola (incluida la reanudación desde checkpoint):
@@ -204,7 +215,8 @@ donde `-s`, `-deffnm`, el log y las rutas ya los resuelve el script.
 
 ### Reglas
 
-- **Valores por defecto**: sin flags, el script sigue usando `-v -pin o` como antes. Si pasas `-v`/`-nov` o `-pin ...`, el valor del usuario reemplaza al del script (no se duplica).
+- **Valores por defecto**: sin flags, el script usa `-v -pin auto`. Si pasas `-v`/`-nov` o `-pin ...`, el valor del usuario reemplaza al del script (no se duplica). `-pin` exige un **valor completo** (`auto`, `on` u `off`): abreviaturas como `-pin o` son ambiguas y el script las rechaza antes de empezar.
+- **Argumentos literales**: tus flags se guardan en un array y llegan a `mdrun` tal cual; no se reinterpretan como código de shell (por ejemplo, `-cpt '5; touch x'` es un único argumento).
 - **Opciones del script** llevan doble guion (`--gmx`, `--launcher`, `--allow-risky`, `--help`); **los flags de `mdrun` llevan un solo guion**. Se puede usar `--` para separar explícitamente: `./run.sh --gmx gmx -- -ntomp 8`.
 - **Validación con el propio GROMACS**: antes de la primera simulación, el script ejecuta `mdrun <tus flags> -s <inexistente>` en un directorio temporal. El parser de GROMACS rechaza flags desconocidos o con valores inválidos antes de buscar el `.tpr`, así un error tipográfico se detecta en segundos y no al llegar a la etapa 3 de la cola. Como usa tu GROMACS real, respeta los flags que cambian entre versiones y los flags ocultos.
 - **Rutas relativas**: `mdrun` se ejecuta dentro de `<carpeta>/<SIM>/`, por lo que una ruta relativa en un flag (por ejemplo `-table`) se resuelve desde ahí. Usa rutas absolutas.
@@ -242,6 +254,8 @@ Leyenda: ✓ se puede pasar · ⛔ lo gestiona el script · ⚠ solo con `--allo
 | `-pinstride` | int (0 = minimizar hilos por núcleo físico) | Distancia entre hilos fijados | ✓ |
 
 > Si lanzas varias simulaciones a la vez en la misma máquina, usa `-pin off` o reparte con `-pinoffset`, para que no compitan por los mismos núcleos.
+
+> El script usa `-pin auto` por defecto (GROMACS decide si fija la afinidad). Si quieres fijarla explícitamente, pasa `-pin on`; la revisión del script menciona que para CB15 en la RTX 4090 Laptop se ha probado `-pin on` junto con `-ntmpi 1 -ntomp 8`.
 
 #### Reparto de cálculo CPU / GPU
 
@@ -352,6 +366,13 @@ nohup ./run.sh --gmx gmx -ntmpi 1 -ntomp 8 -nb gpu -pme gpu > salida.txt 2>&1 &
 |---|---|
 | `--gmx <nombre\|ruta>` | Ejecutable de GROMACS a usar (alternativa: variable `GMX_BIN`) |
 | `--launcher "<cmd>"` | Prefijo para lanzar `mdrun` (ej: `"mpirun -np 4"`) |
+| `--top <archivo>` | Topología a usar (por defecto, el único `.top` de `Base/`) |
+| `--gro <archivo>` | Coordenadas iniciales (por defecto, el único `.gro` de `Base/`) |
+| `--maxwarn <N>` | Permite hasta N advertencias de `grompp`. Exige `--maxwarn-reason` |
+| `--maxwarn-reason "<texto>"` | Motivo obligatorio con `--maxwarn`; se registra en el log |
+| `--stop-on-error` | Detiene toda la cola ante el primer fallo |
+| `--extend <carpeta/SIM>` | Modo extensión de una simulación completada (requiere `--extend-ps`) |
+| `--extend-ps <ps>` | Picosegundos que se añaden en el modo extensión |
 | `--allow-risky` | Permite flags marcados con ⚠ (no recomendado) |
 | `-h`, `--help` | Muestra la ayuda |
 | `--` | Fin de las opciones del script |
@@ -360,13 +381,13 @@ nohup ./run.sh --gmx gmx -ntmpi 1 -ntomp 8 -nb gpu -pme gpu > salida.txt 2>&1 &
 
 ### 1. Detección de archivos base
 
+`select_base_file()` busca en `Base/` y exige que haya **exactamente un** `.top` y **exactamente un** `.gro`. Si hay varios, el script **aborta y lista los archivos encontrados** en lugar de elegir el primero que devuelva `find`. Para elegir de forma explícita:
+
 ```bash
-base_dir="Base"
-top_file=$(find "$base_dir" -maxdepth 1 -name "*.top" -type f | head -n1)
-init_gro_file=$(find "$base_dir" -maxdepth 1 -name "*.gro" -type f | head -n1)
+./run.sh --top Base/sistema.top --gro Base/sistema.gro
 ```
 
-Si falta la carpeta `Base`, el `.top` o el `.gro`, el script termina con un error.
+Si falta la carpeta `Base`, el `.top` o el `.gro`, el script termina con un error. Internamente ambas rutas se convierten en **absolutas**, de modo que `grompp` las recibe correctas aunque se ejecute dentro de `<carpeta>/<SIM>/`.
 
 ### 2. Logging y banners
 
@@ -399,10 +420,10 @@ Si falta la carpeta `Base`, el `.top` o el `.gro`, el script termina con un erro
 
 ### 6. Ejecución de comandos GROMACS
 
-- `execute_gromacs_command()`: ejecuta un comando registrando encabezado, resultado y código de salida en el log.
-- `run_grompp()`: `$GMX_EXE grompp ... -maxwarn 1`
-- `run_mdrun()`: ejecuta la línea construida por `build_mdrun_cmd()` (modo sin barras)
-- `run_energy()`: `$GMX_EXE energy` con las selecciones por `printf`.
+- `execute_gromacs_command()`: ejecuta un comando **recibido como lista de argumentos (sin `eval`)**, registrando encabezado (con el comando escapado con `printf '%q'`), resultado y código de salida en el log. Las selecciones de `gmx energy` se envían por la entrada estándar.
+- `run_grompp()`: `$GMX_EXE grompp -f ... -c ... -p ... -o ...`, **sin `-maxwarn`** salvo autorización explícita (`--maxwarn` + `--maxwarn-reason`). Añade `-t <etapa anterior>.cpt` cuando corresponde. Si `grompp` falla, `show_grompp_diagnostics()` muestra en consola los bloques `WARNING`/`ERROR` encontrados.
+- `run_mdrun()`: ejecuta el array construido por `build_mdrun_cmd()` (modo sin barras)
+- `run_energy()`: `$GMX_EXE energy` con las selecciones por entrada estándar; su código de salida se comprueba.
 
 ### 7. Extracción de energías por nombre de término
 
@@ -423,35 +444,61 @@ Qué se extrae según el patrón del nombre de la simulación:
 
 **Si un término no existe en el `.edr`**, el script **no adivina un índice**: registra una advertencia con los términos faltantes y extrae solo los disponibles. Si no hay ninguno disponible, no genera ese `.xvg` y lo registra también como advertencia.
 
+**Posprocesamiento**: `extract_energy_terms()` devuelve éxito solo si `gmx energy` terminó con código `0` **y** el `.xvg` existe y no está vacío. Un fallo se registra como `Posprocesamiento fallido` (mdrun queda marcado como completo y **no se repite**) y la ejecución termina con código de salida `2` si no hubo otros errores.
+
 > Para comprobar qué términos ve el script en tu sistema: `echo 0 | gmx energy -f NPT.edr`. Las líneas del menú del tipo `11  Potential` son las que se parsean.
 
-### 8. Verificación y reanudación
+### 8. Verificación, estados y reanudación
 
-**`is_simulation_complete()`** considera una simulación completa si existen `.tpr`, `.gro` y los `.xvg` esperados según su patrón.
+Una simulación **no se considera completa solo porque existan `.tpr`, `.gro` y `.xvg`**. `classify_md_state()` cruza varias fuentes y deja el resultado en `MD_STATE` / `MD_STATE_REASON`:
 
-**`check_and_continue_simulation()`** devuelve tres códigos distintos:
+| Estado | Interpretación | Acción |
+|---|---|---|
+| `NOT_STARTED` | No hay `.tpr` | Se ejecuta desde `grompp` |
+| `COMPLETED` | El log contiene `Finished mdrun`, el **último paso del `.log` alcanza el `nsteps` del `.tpr`** (en minimizaciones basta con que `mdrun` haya terminado) y existen `.gro` y `.edr` | Se salta |
+| `INTERRUPTED` | Progreso válido, pero faltan pasos (por ejemplo, el log no tiene `Finished mdrun` o termina antes del paso final por una señal) | Se reanuda con `mdrun -cpi` si hay `.cpt` |
+| `FAILED` | Incongruencia: el `.tpr` no coincide con el `.mdp` actual (`nsteps` distinto), hay `.gro`/`.edr` sin `.log`, o falta `.gro`/`.edr` pese a que el log indica el final | **No se toca nada**: se cuenta como error y se exige revisión manual |
+
+`nsteps` e integrador se leen del `.tpr` con `gmx dump -s` (si no se pudiera, se usa el `.mdp`). Además, tras cada `mdrun` con código `0`, el script **vuelve a comprobar** que el estado sea `COMPLETED`: un `0` de `mdrun` con el paso final sin alcanzar se trata como fallo.
+
+**`check_and_continue_simulation()`** devuelve cuatro códigos:
 
 | Código | Significado |
 |---|---|
-| `0` | Lista: ya estaba completa, solo se re-extrajeron energías, o se reanudó con éxito |
+| `0` | Lista: ya estaba completa, o se reanudó con éxito (mdrun **y** energías) |
 | `1` | No hay nada que reanudar: se ejecuta desde el principio |
-| `2` | Intentó reanudar/completar y **falló** |
+| `2` | **Falló**: estado inconsistente, o intentó reanudar y falló |
+| `3` | `mdrun` está completo, pero falló la extracción de energías (posprocesamiento) |
 
 Comportamiento por situación:
 
 | Situación | Acción |
 |---|---|
-| Simulación completa | Se salta |
-| Existen `.gro` y `.edr` pero faltan `.xvg` | Solo se re-extraen las energías (no se repite `mdrun`) |
-| Existe `.tpr` pero no terminó, con `.cpt` | `mdrun -cpi` continúa desde el checkpoint (con barra de progreso) |
-| Existe `.tpr` pero no terminó, sin `.cpt` | Advertencia y reinicio de `mdrun` |
-| La reanudación falla (código `2`) | Se cuenta como error y **no se relanza desde `grompp`**: el `.tpr` y el `.cpt` se conservan |
+| `COMPLETED` con energías | Se salta |
+| `COMPLETED` pero faltan `.xvg` | Solo se re-extraen las energías (no se repite `mdrun`); si falla, código `3` |
+| `INTERRUPTED` con `.cpt` | `mdrun -cpi` continúa desde el checkpoint (con barra de progreso) |
+| `INTERRUPTED` sin `.cpt` | Advertencia y reinicio de `mdrun` |
+| `FAILED`, o la reanudación falla (código `2`) | Se cuenta como error y **no se relanza desde `grompp`**: el `.tpr` y el `.cpt` se conservan |
 
-Si una reanudación falla y quieres empezar esa simulación de cero, borra manualmente su carpeta (por ejemplo `rm -r 150/NPT`) y vuelve a ejecutar `./run.sh`.
+Si quieres empezar de cero una simulación fallida o inconsistente, borra manualmente su carpeta (por ejemplo `rm -r 150/NPT`) y vuelve a ejecutar `./run.sh`.
+
+#### Tres operaciones de continuidad distintas
+
+| Lo que se quiere hacer | Cómo lo hace el script |
+|---|---|
+| **Crear una etapa nueva** (NVT → NPT) | `grompp -c <ref>.gro -t <ref>.cpt ...` (flujo normal de la cola) |
+| **Recuperar la misma etapa** interrumpida | `mdrun -cpi <SIM>.cpt` (reanudación automática) |
+| **Ampliar una producción** ya terminada | `gmx convert-tpr -extend` + `mdrun -cpi` (modo `--extend`) |
+
+`-t` en `grompp` **no equivale** a `mdrun -cpi`, y `-cpi` no se añade nunca a una transición donde cambia el ensamble.
+
+#### Cuándo se usa `grompp -t`
+
+Solo en una etapa **nueva** cuya referencia no es `Base`, cuando **tanto la etapa de referencia como la nueva usan un integrador de dinámica** (`md`, `md-vv`, `md-vv-avek`, `sd`, `bd`) y existe `<ref>/<REF>.cpt`. Se registra en el log. No se usa (con mensaje informativo) si alguna de las dos es una minimización. Si falta el `.cpt` de la referencia, o el `.mdp` nuevo tiene `gen-vel = yes` (que regenera velocidades y anula parte de la continuidad), se registra una **advertencia**. Los parámetros del `.mdp` (`continuation`, `gen-vel`, termostato, barostato...) deben ser coherentes con la etapa nueva: el script no los modifica.
 
 ### 9. Simulación individual
 
-`run_simulation_from_mdp()` orquesta cada simulación nueva: banner → creación de directorio → verificación de `.gro`, `.top` y `.mdp` → `grompp` → `mdrun` con barra → extracción de energías → banner final con el tiempo.
+`run_simulation_from_mdp()` orquesta cada simulación nueva: banner → verificación de `.gro`, `.top` y `.mdp` → decisión de `-t` → creación de directorio → `grompp` → `mdrun` con barra → comprobación de que el estado es `COMPLETED` → extracción de energías → banner final con el tiempo. Devuelve `0` (todo bien), `1` (falló `grompp`/`mdrun`) o `3` (`mdrun` bien, falló `gmx energy`). Todas las rutas que se pasan a GROMACS son absolutas.
 
 ### 10. Argumentos, selección de GROMACS y flags de `mdrun`
 
@@ -460,15 +507,84 @@ Si una reanudación falla y quieres empezar esa simulación de cero, borra manua
 - `gmx_describe()`: ejecuta `--version` para confirmar que un ejecutable es GROMACS y devuelve versión, tipo de MPI, GPU y precisión.
 - `select_gromacs()`: aplica la prioridad `--gmx` > `GMX_BIN` > búsqueda en el `PATH`, elimina duplicados por enlace y pregunta si hay varios. Fija `GMX_EXE`, `GMX_INFO` y `GMX_MPI_KIND`.
 - `validate_mdrun_flags()`: comprueba los flags con el parser de la versión de GROMACS elegida (ver arriba).
-- `build_mdrun_cmd()`: arma la línea de `mdrun` en este orden: launcher, ejecutable, flags por defecto del script (`-v`, `-pin o`), `-deffnm`, parámetros internos (`-cpi` al reanudar) y flags del usuario (escapados con `printf %q` para que sobrevivan al `eval`).
+- `build_mdrun_cmd()`: arma el **array global `MDRUN_CMD`** en este orden: launcher (array), ejecutable, flags por defecto del script (`-v`, `-pin auto`), `-deffnm`, parámetros internos (`-cpi` al reanudar) y flags del usuario. No hay `eval`: cada elemento del array es un argumento literal y se ejecuta con `"${MDRUN_CMD[@]}"`.
+- `dependency_check()`: decide si una etapa puede lanzarse según el estado de su referencia (ver [Dependencias entre etapas](#dependencias-entre-etapas)).
+- `run_extend_mode()`: implementa `--extend` (ver [Modo extensión](#modo-extensión---extend)).
+
+## Dependencias entre etapas
+
+Cada simulación depende de su **referencia** (el campo `referencia` del nombre del `.mdp`). Antes de lanzarla, `dependency_check()` comprueba que esa referencia esté lista:
+
+| Estado de la referencia | Resultado |
+|---|---|
+| `Base` | Siempre disponible |
+| Terminó bien en esta ejecución, o ya estaba completa | Se continúa |
+| `mdrun` completo pero falló `gmx energy` | Se continúa (el `.gro` y el `.cpt` son válidos) |
+| Falló o quedó bloqueada | La etapa se marca **bloqueada** y no se ejecuta |
+| Está en la cola pero aún no se procesó | Bloqueada (revisa la numeración de los `.mdp`) |
+| Es externa a la cola (por ejemplo `150/NVT` desde `160`) | Debe estar `COMPLETED` en disco |
+
+```text
+01 MIN  -> OK
+02 NVT  -> FALLA
+03 NPT  -> depende de 02: BLOQUEADA (no se lanza)
+04 NVT a otra temperatura, independiente -> continúa
+```
+
+Con `--stop-on-error` se aplica la política sencilla: ante el primer fallo se detiene toda la cola y las restantes se cuentan como no ejecutadas.
+
+## Códigos de salida
+
+| Código | Significado |
+|---|---|
+| `0` | Todo correcto |
+| `1` | Alguna simulación falló, quedó bloqueada o la cola se detuvo (`--stop-on-error`) |
+| `2` | Las simulaciones terminaron, pero falló solo el posprocesamiento (`gmx energy`) |
+
+Así un planificador, `cron` u otro script pueden distinguir un éxito global de un fallo. Ejemplo: `./run.sh && echo "cola OK"`. El resumen del log incluye errores, fallos de posprocesamiento y bloqueadas por separado.
+
+## Modo extensión (`--extend`)
+
+Amplía una producción **ya completada** sin iniciar una trayectoria independiente. Es un modo aparte: no procesa la cola.
+
+```bash
+# Añadir 15 ns (15000 ps) a una NPT que ya completó sus pasos
+./run.sh --extend 150/NPT --extend-ps 15000 -ntmpi 1 -ntomp 8 -nb gpu
+```
+
+Qué hace, en orden:
+
+1. Comprueba que existen `150/NPT/NPT.tpr` y `NPT.cpt`, que el integrador es de dinámica y que la simulación está `COMPLETED` (si está interrumpida, hay que reanudarla con `./run.sh` normal).
+2. Crea copias de seguridad con marca de tiempo: `NPT.pre-extend_<fecha>.tpr` y `.cpt`.
+3. Ejecuta `gmx convert-tpr -s NPT.tpr -extend <ps> -o NPT.extend_tmp.tpr` y **solo si salió bien** reemplaza `NPT.tpr`.
+4. Anota la extensión en `NPT.extended` (así la cola normal no confunde el `nsteps` extendido con una discrepancia con el `.mdp`).
+5. Continúa con `mdrun -cpi NPT.cpt` (anexa a los archivos existentes), verifica que el estado sea `COMPLETED` y vuelve a extraer las energías.
+
+`--extend-ps` está en **picosegundos**. El log se guarda en `simulation_log_extend_<fecha>.log`. Los códigos de salida son `0`, `1` o `2` como arriba.
+
+## Pruebas recomendadas
+
+Antes de usar el script en una campaña, conviene verificarlo en un **directorio de prueba aislado** (no en las carpetas oficiales de CB15) con simulaciones muy cortas:
+
+| Prueba | Qué debe ocurrir |
+|---|---|
+| Nombre/ruta con espacios o caracteres especiales | Se maneja como dato literal, sin `eval` |
+| Un `WARNING` real de `grompp` | La etapa se detiene y el log muestra el diagnóstico |
+| Fallo simulado de `mdrun` | Se registra y el código de salida global es distinto de cero |
+| Cálculo a medias con archivos existentes | **No** se clasifica como `COMPLETED` |
+| NVT → NPT | `grompp` recibe `-t` con el `.cpt` anterior y el `.mdp` es coherente |
+| Interrumpir una etapa y relanzar | Continúa desde su `.cpt` sin sobrescribir trabajo previo |
+| Fallo de `gmx energy` | Se reporta como posprocesamiento; `mdrun` no se repite |
+
+La lógica del script se comprobó con un `gmx` simulado (sin cálculo real) para estos escenarios; **falta validarlo con una dinámica muy corta en GROMACS real**, en particular el formato de `gmx dump` y de la tabla `Step Time` del `.log` en tu versión.
 
 ## Flujo de Ejecución
 
 1. **Inicialización**: lee los argumentos, detecta/selecciona GROMACS y valida los flags de `mdrun`; luego verifica `Base/`, inicia el log (que registra el GROMACS y los flags usados), lista y ordena los `.mdp` y calcula el total de la cola.
 2. **Bucle por orden numérico**: para cada `.mdp` calcula su posición en la cola y decide si saltar, reanudar o ejecutar.
-3. **Cada simulación**: `grompp` → `mdrun` (barra de pasos + posición en la cola) → extracción de energías por nombre.
+3. **Cada simulación**: comprobación de dependencias → clasificación del estado (`COMPLETED` / `INTERRUPTED` / `FAILED`) → `grompp` (con `-t` si corresponde) → `mdrun` (barra de pasos + posición en la cola) → verificación del paso final → extracción de energías por nombre.
 4. **Tras cada simulación**: se registra el estado de la cola (`Cola: N/T procesadas`).
-5. **Finalización**: resumen con simulaciones procesadas, errores y advertencias, y banner final con el tiempo total.
+5. **Finalización**: resumen con simulaciones correctas, errores, fallos de posprocesamiento, bloqueadas y advertencias, banner final con el tiempo total y **código de salida global** (`0`, `1` o `2`).
 
 ## Ejemplo de Ejecución
 
@@ -516,7 +632,8 @@ tail -f simulation_log_20260115_104500.log
 
 - **GROMACS** instalado y accesible en el `PATH` (`gmx`, `gmx_mpi`, `gmx-2025`, ...) o indicado con `--gmx`. Si lo cargas con `GMXRC`, hazlo antes de ejecutar el script
 - **Bash 4.3** o superior (`mapfile` e índices negativos de arrays)
-- `awk`, `find`, `sed`, `tput`, `mktemp`, `timeout`, `readlink` (disponibles por defecto en WSL2/Ubuntu)
+- `awk`, `find`, `sed`, `grep`, `tail`, `sort`, `cp`, `mv`, `tput`, `mktemp`, `timeout`, `readlink` (disponibles por defecto en WSL2/Ubuntu)
+- Herramientas de GROMACS usadas además de `grompp`, `mdrun` y `energy`: `gmx dump` (lectura de `nsteps` e integrador del `.tpr`) y `gmx convert-tpr` (solo en `--extend`)
 - Solo para builds MPI con varios ranks: `mpirun` (o el lanzador de tu clúster) y `--launcher`
 
 ## Uso
@@ -534,22 +651,57 @@ chmod +x run.sh
 # Sin terminal no se puede preguntar, así que con varios GROMACS hay que usar --gmx
 nohup ./run.sh --gmx gmx -ntomp 8 -nb gpu > salida.txt 2>&1 &
 tail -f simulation_log_*.log
+
+# Elegir topología/coordenadas explícitamente (si Base/ tiene más de un .top o .gro)
+./run.sh --top Base/sistema.top --gro Base/sistema.gro
+
+# Aceptar una advertencia concreta de grompp (queda registrada con su motivo)
+./run.sh --maxwarn 1 --maxwarn-reason "Carga neta no nula revisada y aceptada"
+
+# Detener toda la cola ante el primer fallo
+./run.sh --stop-on-error
+
+# Ampliar una simulación completada en 15 ns
+./run.sh --extend 150/NPT --extend-ps 15000 -ntmpi 1 -ntomp 8 -nb gpu
 ```
 
 Ayuda completa: `./run.sh --help`
 
 ## Cambios respecto a la versión anterior
 
-### Esta versión
+### Esta versión (correcciones de la revisión técnica)
+
+Prioridad **crítica**
+- **`-maxwarn 1` eliminado por defecto**: `grompp` se detiene ante cualquier `WARNING` y muestra el diagnóstico. Aceptar advertencias exige `--maxwarn N --maxwarn-reason "..."` y queda registrado.
+- **Detección de simulación completa**: sustituida la comprobación por existencia de archivos por una clasificación `COMPLETED` / `INTERRUPTED` / `FAILED` basada en el `.tpr`, el último paso del `.log`, `Finished mdrun` y la coherencia con el `.mdp`.
+- **Continuidad NVT → NPT**: las etapas nuevas encadenadas desde una dinámica usan `grompp -t <etapa anterior>.cpt` cuando corresponde.
+
+Prioridad **alta**
+- **`eval` eliminado**: comandos y `--launcher` como arrays de Bash.
+- **Código de salida global**: `1` si hubo errores o bloqueos, `2` si solo falló el posprocesamiento.
+- **Dependencias**: una etapa fallida bloquea a las que dependen de ella; `--stop-on-error` detiene toda la cola.
+
+Prioridad **media / sencilla / futura**
+- **`-pin o` → `-pin auto`** por defecto; `-pin` exige un valor completo (`auto`, `on`, `off`).
+- **Selección de `Base/`**: exactamente un `.top` y un `.gro`, o `--top` / `--gro`.
+- **`gmx energy`**: su código de salida se comprueba y un fallo se trata como posprocesamiento, sin repetir `mdrun`.
+- **Modo `--extend`** con `gmx convert-tpr -extend`, separado de "etapa nueva" y de "reanudar".
+
+Cambios de comportamiento a tener en cuenta
+- Una simulación cuyo `.tpr` no coincide con el `.mdp` actual (`nsteps` distinto) ahora se marca `FAILED` en lugar de saltarse como completa.
+- Las rutas que se pasan a GROMACS son absolutas.
+- El primer `.top`/`.gro` ya no se elige silenciosamente si hay varios.
+
+### Versión anterior (GROMACS configurable)
 
 - **Detección y selección de GROMACS**: ya no se asume `gmx`. Se buscan todos los `gmx*` del `PATH`, se verifican con `--version` y, si hay varios, se pregunta cuál usar (o se indica con `--gmx` / `GMX_BIN`). El ejecutable elegido se usa en `grompp`, `mdrun` y `energy`.
-- **Flags de `mdrun` por línea de comandos**: cualquier flag de un solo guion se pasa a `mdrun` en todas las simulaciones, incluida la reanudación desde checkpoint. Los valores por defecto `-v -pin o` solo se aplican si el usuario no los fija.
+- **Flags de `mdrun` por línea de comandos**: cualquier flag de un solo guion se pasa a `mdrun` en todas las simulaciones, incluida la reanudación desde checkpoint. Los valores por defecto (`-v -pin o` en aquella versión; ahora `-v -pin auto`) solo se aplican si el usuario no los fija.
 - **Validación de flags** con el propio GROMACS antes de lanzar la cola, y rechazo de los flags que el script gestiona (`-s`, `-deffnm`, `-cpi`, ...) o que romperían el flujo (`-maxh`, `-nsteps`, `-noappend`, multi-simulación). `--allow-risky` permite los segundos.
 - **Soporte para builds MPI** con `--launcher "mpirun -np N"` y avisos cuando los flags no corresponden al tipo de build.
 - **Ayuda integrada** con `--help`.
 - El log registra el GROMACS elegido, su versión y los flags usados.
 
-### Versión anterior
+### Versión previa
 
 - **Cola global**: el porcentaje ahora se reporta al terminar cada simulación (`Cola: N/T procesadas`), con contador de éxitos y errores. La barra de pasos incluye `· Sim N/T`, y la línea de inicio aclara que cuenta simulaciones ya procesadas.
 - **Advertencias**: `warning_count` se incrementa en cada `log_message "WARNING"`, por lo que el resumen final ya no marca siempre 0.
