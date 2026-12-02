@@ -26,17 +26,155 @@ STOP_ON_ERROR=false            # --stop-on-error
 EXTEND_TARGET=""               # --extend <carpeta/SIM>
 EXTEND_PS=""                   # --extend-ps <picosegundos>
 
+# ==========================================
+#       IDIOMA / LANGUAGE / 语言  (--lang es|en)
+# ==========================================
+# Español por defecto. Se cambia con --lang (o sus alias) o con la variable de
+# entorno GMX_RUNNER_LANG; la flag tiene prioridad sobre la variable.
+UI_LANG="es"
+
+# Devuelve el texto en el idioma activo:  L "texto en español" "text in English"
+L() {
+    if [ "$UI_LANG" = "en" ]; then
+        printf '%s' "$2"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# Normaliza un idioma escrito en español, inglés o chino -> es | en | zh
+normalize_lang() {
+    local v="${1,,}"
+    v="${v//_/-}"
+    case "$v" in
+        es|es-*|esp|spa|espa*ol|spanish|castellano|西班牙语|西班牙語|西班牙文|西语)
+            echo es ;;
+        en|en-*|eng|english|ingl*s|英语|英語|英文)
+            echo en ;;
+        zh|zh-*|chi|zho|chinese|chino|中文|汉语|漢語|简体中文|繁體中文)
+            echo zh ;;
+        *)
+            return 1 ;;
+    esac
+}
+
+set_ui_lang() {
+    local norm
+    if ! norm=$(normalize_lang "$1"); then
+        echo "ERROR: idioma no reconocido / unknown language / 未知语言: '$1'  (es | en)" >&2
+        exit 1
+    fi
+    if [ "$norm" = "zh" ]; then
+        # La interfaz del script existe en español e inglés; el README también en chino
+        echo "Nota: la interfaz en chino no está disponible; se usa inglés. | Note: Chinese UI is not available; using English. | 提示：脚本界面暂无中文版，将使用英文（中文文档见 README.zh-CN.md）。" >&2
+        norm="en"
+    fi
+    UI_LANG="$norm"
+}
+
+# Variable de entorno (la flag, leída justo después, tiene prioridad)
+if [ -n "${GMX_RUNNER_LANG:-}" ]; then
+    set_ui_lang "$GMX_RUNNER_LANG"
+fi
+
+# Lectura previa de la flag de idioma, ANTES de cualquier otro mensaje, para que
+# también los errores de las demás opciones salgan en el idioma elegido.
+_lang_args=("$@")
+for (( _li = 0; _li < ${#_lang_args[@]}; _li++ )); do
+    case "${_lang_args[$_li]}" in
+        --)
+            break ;;
+        --lang|--language|--idioma|--lenguaje|--语言|--語言)
+            if (( _li + 1 >= ${#_lang_args[@]} )); then
+                echo "ERROR: ${_lang_args[$_li]} requiere un valor / requires a value / 需要一个值  (es | en)" >&2
+                exit 1
+            fi
+            set_ui_lang "${_lang_args[$((_li + 1))]}"
+            _li=$((_li + 1)) ;;
+        --lang=*|--language=*|--idioma=*|--lenguaje=*|--语言=*|--語言=*)
+            set_ui_lang "${_lang_args[$_li]#*=}" ;;
+        --gmx|--launcher|--top|--gro|--maxwarn|--maxwarn-reason|--extend|--extend-ps)
+            _li=$((_li + 1)) ;;   # su valor no se interpreta como flag
+    esac
+done
+unset _lang_args _li
+
 cli_error() {
     echo "ERROR: $*" >&2
     exit 1
 }
 
 cli_warn() {
-    echo "ADVERTENCIA: $*" >&2
+    echo "$(L "ADVERTENCIA: $*" "WARNING: $*")" >&2
 }
 
 show_usage() {
-    cat <<'USAGE'
+    if [ "$UI_LANG" = "en" ]; then
+        cat <<'END_OF_USAGE_EN'
+GROMACS Automated Simulation Runner
+
+USAGE
+  ./run.sh [script options] [mdrun flags]
+  ./run.sh --extend <folder/SIM> --extend-ps <ps> [mdrun flags]
+
+SCRIPT OPTIONS (double dash)
+  --gmx <name|path>     GROMACS executable to use (e.g. gmx_mpi, /opt/gromacs/bin/gmx).
+                        Can also be set with the GMX_BIN environment variable.
+                        If omitted and there is more than one in the PATH, you are asked.
+  --launcher "<cmd>"    Prefix used to launch mdrun (e.g. "mpirun -np 4"). MPI builds only.
+                        Split on spaces (quotes and shell characters are not
+                        interpreted); for anything more complex, use a wrapper script.
+  --top <file>          Topology to use. Default: the only .top in Base/.
+  --gro <file>          Initial coordinates. Default: the only .gro in Base/.
+  --maxwarn <N>         Allow up to N grompp warnings. By default grompp stops on
+                        any WARNING. Requires --maxwarn-reason.
+  --maxwarn-reason "<text>"
+                        Reason (required with --maxwarn); it is recorded in the log.
+  --stop-on-error       Stop the whole queue at the first failure. Without it, only
+                        the stages that depend on the failed one are blocked.
+  --extend <folder/SIM> Extension mode: extends an ALREADY COMPLETED simulation
+                        (uses gmx convert-tpr -extend and continues from its checkpoint).
+  --extend-ps <ps>      Picoseconds to add (with --extend).
+  --allow-risky         Allow flags that can break the queue workflow
+                        (-maxh, -nsteps, -noappend, ...). Not recommended.
+  --lang <es|en>        Language of the interface and the log (default: es).
+                        Aliases: --language, --idioma, --lenguaje, --语言. The value
+                        can also be written as english, spanish, español, inglés,
+                        英语, 西班牙语... Environment variable: GMX_RUNNER_LANG.
+  -h, --help            Show this help (also --ayuda, --帮助).
+  --                    End of script options; everything after goes to mdrun.
+
+MDRUN FLAGS (single dash; passed as is)
+  Threads / ranks  -nt  -ntmpi  -ntomp  -ntomp_pme  -npme
+  Affinity         -pin <auto|on|off>  -pinoffset  -pinstride
+  GPU              -nb <auto|cpu|gpu>  -pme <auto|cpu|gpu>  -pmefft  -bonded  -update
+                   -gpu_id  -gputasks
+  Domains (DD)     -dd  -ddorder  -dlb <auto|no|yes>  -dds  -rdd  -rcon  -[no]ddcheck
+  Performance      -nstlist  -[no]tunepme  -[no]reprod
+  Output/control   -v | -nov  -pforce  -cpt <min>  -[no]cpnum  -xvg  -stepout
+  (the full list with descriptions is in the README; for the version
+   you have installed:  gmx mdrun -h)
+
+BY DEFAULT the script uses  -v -pin auto  (unless you set them). -pin requires a
+full value (auto, on or off); abbreviations such as "o" are ambiguous and rejected.
+
+MANAGED BY THE SCRIPT (rejected if passed)
+  -s  -deffnm  -cpi  -cpo  -o  -x  -c  -e  -g
+
+EXIT CODES
+  0 all good · 1 a simulation failed or was blocked · 2 only gmx energy failed
+
+EXAMPLES
+  ./run.sh --lang en
+  ./run.sh --lang en -ntmpi 1 -ntomp 8 -nb gpu -pme gpu -pin on -v
+  ./run.sh --lang en --gmx gmx_mpi --launcher "mpirun -np 4" -ntomp 2
+  ./run.sh --lang en --top Base/system.top --gro Base/system.gro
+  ./run.sh --lang en --maxwarn 1 --maxwarn-reason "Non-zero net charge accepted, reviewed by EDU"
+  ./run.sh --lang en --extend 150/NPT --extend-ps 15000 -ntmpi 1 -ntomp 8 -nb gpu
+  GMX_RUNNER_LANG=en nohup ./run.sh --gmx gmx -ntmpi 1 -ntomp 8 -nb gpu -pme gpu > output.txt 2>&1 &
+END_OF_USAGE_EN
+    else
+        cat <<'END_OF_USAGE_ES'
 GROMACS Automated Simulation Runner
 
 USO
@@ -63,7 +201,11 @@ OPCIONES DEL SCRIPT (doble guion)
   --extend-ps <ps>      Picosegundos que se añaden (con --extend).
   --allow-risky         Permite flags que pueden romper el flujo de la cola
                         (-maxh, -nsteps, -noappend, ...). No recomendado.
-  -h, --help            Muestra esta ayuda.
+  --lang <es|en>        Idioma de la interfaz y del log (por defecto: es).
+                        Alias: --idioma, --language, --lenguaje, --语言. El valor
+                        también puede escribirse como español, inglés, english,
+                        spanish, 英语, 西班牙语... Variable de entorno: GMX_RUNNER_LANG.
+  -h, --help            Muestra esta ayuda (también --ayuda, --帮助).
   --                    Fin de opciones del script; lo que sigue va a mdrun.
 
 FLAGS DE MDRUN (un guion; se pasan tal cual)
@@ -88,13 +230,15 @@ CÓDIGOS DE SALIDA
 
 EJEMPLOS
   ./run.sh
+  ./run.sh --lang en
   ./run.sh -ntmpi 1 -ntomp 8 -nb gpu -pme gpu -pin on -v
   ./run.sh --gmx gmx_mpi --launcher "mpirun -np 4" -ntomp 2
   ./run.sh --top Base/sistema.top --gro Base/sistema.gro
   ./run.sh --maxwarn 1 --maxwarn-reason "Carga neta no nula aceptada, revisada por EDU"
   ./run.sh --extend 150/NPT --extend-ps 15000 -ntmpi 1 -ntomp 8 -nb gpu
   nohup ./run.sh --gmx gmx -ntmpi 1 -ntomp 8 -nb gpu -pme gpu > salida.txt 2>&1 &
-USAGE
+END_OF_USAGE_ES
+    fi
 }
 
 # Asigna el valor de una opción del script (con valor) ya validada su presencia
@@ -114,12 +258,18 @@ set_script_option() {
 # ---- Lectura de argumentos ----
 while [ $# -gt 0 ]; do
     case "$1" in
-        -h|--help)
+        -h|--help|--ayuda|--帮助|--幫助)
             show_usage
             exit 0
             ;;
+        --lang|--language|--idioma|--lenguaje|--语言|--語言)
+            shift 2
+            ;;
+        --lang=*|--language=*|--idioma=*|--lenguaje=*|--语言=*|--語言=*)
+            shift
+            ;;
         --gmx|--launcher|--top|--gro|--maxwarn|--maxwarn-reason|--extend|--extend-ps)
-            [ $# -ge 2 ] || cli_error "$1 requiere un valor (usa --help)"
+            [ $# -ge 2 ] || cli_error "$(L "$1 requiere un valor (usa --help)" "$1 requires a value (see --help)")"
             set_script_option "$1" "$2"
             shift 2
             ;;
@@ -141,7 +291,7 @@ while [ $# -gt 0 ]; do
             break
             ;;
         --*)
-            cli_error "Opción desconocida del script: $1 (usa --help). Los flags de mdrun llevan un solo guion."
+            cli_error "$(L "Opción desconocida del script: $1 (usa --help). Los flags de mdrun llevan un solo guion." "Unknown script option: $1 (see --help). mdrun flags use a single dash.")"
             ;;
         *)
             MDRUN_USER_ARGS+=("$1")
@@ -152,17 +302,17 @@ done
 
 # ---- Validación de las opciones del propio script ----
 if [ -n "$MAXWARN" ]; then
-    [[ "$MAXWARN" =~ ^[1-9][0-9]*$ ]] || cli_error "--maxwarn requiere un entero positivo (recibido: '$MAXWARN')"
-    [ -n "$MAXWARN_REASON" ] || cli_error "--maxwarn requiere --maxwarn-reason \"<motivo>\": hay que dejar constancia de por qué se aceptan advertencias de grompp"
+    [[ "$MAXWARN" =~ ^[1-9][0-9]*$ ]] || cli_error "$(L "--maxwarn requiere un entero positivo (recibido: '$MAXWARN')" "--maxwarn requires a positive integer (got: '$MAXWARN')")"
+    [ -n "$MAXWARN_REASON" ] || cli_error "$(L "--maxwarn requiere --maxwarn-reason \"<motivo>\": hay que dejar constancia de por qué se aceptan advertencias de grompp" "--maxwarn requires --maxwarn-reason \"<reason>\": you must record why grompp warnings are accepted")"
 elif [ -n "$MAXWARN_REASON" ]; then
-    cli_warn "--maxwarn-reason sin --maxwarn: se ignora (grompp se detiene ante cualquier WARNING)."
+    cli_warn "$(L "--maxwarn-reason sin --maxwarn: se ignora (grompp se detiene ante cualquier WARNING)." "--maxwarn-reason without --maxwarn: ignored (grompp stops on any WARNING).")"
 fi
 
 if [ -n "$EXTEND_TARGET" ] || [ -n "$EXTEND_PS" ]; then
     [ -n "$EXTEND_TARGET" ] && [ -n "$EXTEND_PS" ] \
-        || cli_error "--extend y --extend-ps deben usarse juntos"
+        || cli_error "$(L "--extend y --extend-ps deben usarse juntos" "--extend and --extend-ps must be used together")"
     [[ "$EXTEND_PS" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "${EXTEND_PS%%.*}" -gt 0 ] 2>/dev/null \
-        || cli_error "--extend-ps requiere un número positivo de picosegundos (recibido: '$EXTEND_PS')"
+        || cli_error "$(L "--extend-ps requiere un número positivo de picosegundos (recibido: '$EXTEND_PS')" "--extend-ps requires a positive number of picoseconds (got: '$EXTEND_PS')")"
 fi
 
 # ---- Flags que el script no permite pasar a mdrun ----
@@ -173,11 +323,11 @@ RISKY_FLAGS=(maxh nsteps rerun noappend multidir replex nex reseed)
 
 risky_reason() {
     case "$1" in
-        maxh)      echo "mdrun termina antes de tiempo con código 0 y el script lo daría por completado (la siguiente etapa usaría un .gro a medias)" ;;
-        nsteps)    echo "sobrescribe el nsteps del .mdp: la barra de progreso y el control de completitud dejan de ser fiables" ;;
-        rerun)     echo "no ejecuta dinámica, solo recalcula energías de una trayectoria" ;;
-        noappend)  echo "separa la salida en archivos .partNNNN y rompe la reanudación y la detección de simulaciones completas" ;;
-        *)         echo "multi-simulación / replica exchange: el flujo en cola no lo soporta" ;;
+        maxh)      echo "$(L "mdrun termina antes de tiempo con código 0 y el script lo daría por completado (la siguiente etapa usaría un .gro a medias)" "mdrun stops early with exit code 0 and the script would treat it as completed (the next stage would use a half-finished .gro)")" ;;
+        nsteps)    echo "$(L "sobrescribe el nsteps del .mdp: la barra de progreso y el control de completitud dejan de ser fiables" "overrides the nsteps of the .mdp: the progress bar and the completeness check become unreliable")" ;;
+        rerun)     echo "$(L "no ejecuta dinámica, solo recalcula energías de una trayectoria" "does not run dynamics, it only recomputes the energies of a trajectory")" ;;
+        noappend)  echo "$(L "separa la salida en archivos .partNNNN y rompe la reanudación y la detección de simulaciones completas" "splits the output into .partNNNN files and breaks resuming and the detection of completed simulations")" ;;
+        *)         echo "$(L "multi-simulación / replica exchange: el flujo en cola no lo soporta" "multi-simulation / replica exchange: the queue workflow does not support it")" ;;
     esac
 }
 
@@ -194,22 +344,22 @@ check_user_flags() {
             next="${MDRUN_USER_ARGS[$((i + 1))]:-}"
             case "$next" in
                 auto|on|off) ;;
-                *) cli_error "-pin requiere un valor completo (auto, on u off); '${next:-<vacío>}' es ambiguo o no válido." ;;
+                *) cli_error "$(L "-pin requiere un valor completo (auto, on u off); '${next:-<vacío>}' es ambiguo o no válido." "-pin requires a full value (auto, on or off); '${next:-<empty>}' is ambiguous or invalid.")" ;;
             esac
         fi
 
         for m in "${MANAGED_FLAGS[@]}"; do
             if [ "$name" = "$m" ]; then
-                cli_error "El flag '-$m' lo gestiona el script (archivos de cada simulación) y no puede pasarse a mdrun."
+                cli_error "$(L "El flag '-$m' lo gestiona el script (archivos de cada simulación) y no puede pasarse a mdrun." "The '-$m' flag is managed by the script (per-simulation files) and cannot be passed to mdrun.")"
             fi
         done
 
         for m in "${RISKY_FLAGS[@]}"; do
             if [ "$name" = "$m" ]; then
                 if $ALLOW_RISKY; then
-                    cli_warn "-$m permitido con --allow-risky: $(risky_reason "$m")."
+                    cli_warn "$(L "-$m permitido con --allow-risky: $(risky_reason "$m")." "-$m allowed with --allow-risky: $(risky_reason "$m").")"
                 else
-                    cli_error "El flag '-$m' no está permitido: $(risky_reason "$m"). Si sabes lo que haces, usa --allow-risky."
+                    cli_error "$(L "El flag '-$m' no está permitido: $(risky_reason "$m"). Si sabes lo que haces, usa --allow-risky." "The '-$m' flag is not allowed: $(risky_reason "$m"). If you know what you are doing, use --allow-risky.")"
                 fi
             fi
         done
@@ -222,9 +372,9 @@ check_user_flags
 MDRUN_LAUNCHER_ARR=()
 if [ -n "$MDRUN_LAUNCHER" ]; then
     read -r -a MDRUN_LAUNCHER_ARR <<< "$MDRUN_LAUNCHER"
-    [ "${#MDRUN_LAUNCHER_ARR[@]}" -gt 0 ] || cli_error "--launcher está vacío"
+    [ "${#MDRUN_LAUNCHER_ARR[@]}" -gt 0 ] || cli_error "$(L "--launcher está vacío" "--launcher is empty")"
     command -v "${MDRUN_LAUNCHER_ARR[0]}" >/dev/null 2>&1 \
-        || cli_error "El launcher '${MDRUN_LAUNCHER_ARR[0]}' no existe en el PATH"
+        || cli_error "$(L "El launcher '${MDRUN_LAUNCHER_ARR[0]}' no existe en el PATH" "The launcher '${MDRUN_LAUNCHER_ARR[0]}' is not in the PATH")"
 fi
 
 # ==========================================
@@ -272,7 +422,7 @@ gmx_set_selected() {
     IFS='|' read -r ver mpi gpu prec <<< "$desc"
     GMX_EXE="$exe"
     GMX_MPI_KIND="$mpi"
-    GMX_INFO="GROMACS $ver · MPI: $mpi · GPU: $gpu · precisión: $prec"
+    GMX_INFO="$(L "GROMACS $ver · MPI: $mpi · GPU: $gpu · precisión: $prec" "GROMACS $ver · MPI: $mpi · GPU: $gpu · precision: $prec")"
 }
 
 select_gromacs() {
@@ -281,10 +431,10 @@ select_gromacs() {
     # 1) Elección explícita: --gmx o GMX_BIN
     if [ -n "$GMX_REQUESTED" ]; then
         exe=$(command -v -- "$GMX_REQUESTED" 2>/dev/null) \
-            || cli_error "No se encuentra el ejecutable de GROMACS '$GMX_REQUESTED'"
+            || cli_error "$(L "No se encuentra el ejecutable de GROMACS '$GMX_REQUESTED'" "GROMACS executable '$GMX_REQUESTED' not found")"
         exe=$(gmx_abs_path "$exe")
         desc=$(gmx_describe "$exe") \
-            || cli_error "'$exe' no responde como GROMACS (falló '--version')"
+            || cli_error "$(L "'$exe' no responde como GROMACS (falló '--version')" "'$exe' does not behave like GROMACS ('--version' failed)")"
         gmx_set_selected "$exe" "$desc"
         return 0
     fi
@@ -310,8 +460,9 @@ select_gromacs() {
 
     local n=${#cand_paths[@]}
     if [ "$n" -eq 0 ]; then
-        cli_error "No se encontró ningún GROMACS (gmx*) en el PATH.
-       Carga tu instalación (ej: source /usr/local/gromacs/bin/GMXRC) o usa --gmx /ruta/a/gmx"
+        cli_error "$(L "No se encontró ningún GROMACS (gmx*) en el PATH.
+       Carga tu instalación (ej: source /usr/local/gromacs/bin/GMXRC) o usa --gmx /ruta/a/gmx" "No GROMACS (gmx*) found in the PATH.
+       Load your installation (e.g. source /usr/local/gromacs/bin/GMXRC) or use --gmx /path/to/gmx")"
     fi
 
     if [ "$n" -eq 1 ]; then
@@ -321,7 +472,7 @@ select_gromacs() {
 
     # 3) Hay varios: preguntar (solo posible con terminal)
     local i ver mpi gpu prec
-    echo "¿Qué GROMACS quieres usar? (se detectaron $n)"
+    echo "$(L "¿Qué GROMACS quieres usar? (se detectaron $n)" "Which GROMACS do you want to use? ($n found)")"
     echo ""
     for i in "${!cand_paths[@]}"; do
         IFS='|' read -r ver mpi gpu prec <<< "${cand_descs[$i]}"
@@ -332,23 +483,23 @@ select_gromacs() {
     echo ""
 
     if [ ! -t 0 ]; then
-        cli_error "Hay varios GROMACS y no hay terminal para preguntar. Indica uno con --gmx <nombre|ruta> (o GMX_BIN)."
+        cli_error "$(L "Hay varios GROMACS y no hay terminal para preguntar. Indica uno con --gmx <nombre|ruta> (o GMX_BIN)." "Several GROMACS installations were found and there is no terminal to ask. Choose one with --gmx <name|path> (or GMX_BIN).")"
     fi
 
     local choice
     while true; do
-        read -r -p "Selecciona [1-$n]: " choice || cli_error "Selección cancelada"
+        read -r -p "$(L "Selecciona [1-$n]: " "Select [1-$n]: ")" choice || cli_error "$(L "Selección cancelada" "Selection cancelled")"
         if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$n" ]; then
             gmx_set_selected "${cand_paths[$((choice - 1))]}" "${cand_descs[$((choice - 1))]}"
             echo ""
             return 0
         fi
-        echo "Opción no válida."
+        echo "$(L "Opción no válida." "Invalid option.")"
     done
 }
 
 select_gromacs
-echo "GROMACS seleccionado: $GMX_EXE"
+echo "$(L "GROMACS seleccionado: $GMX_EXE" "Selected GROMACS: $GMX_EXE")"
 echo "  $GMX_INFO"
 echo ""
 
@@ -364,16 +515,16 @@ validate_mdrun_flags() {
     out=$(cd "$tmp" && timeout 60 "$GMX_EXE" mdrun "${MDRUN_USER_ARGS[@]}" -s "$tmp/__probe__.tpr" 2>&1 < /dev/null)
     rm -rf "$tmp"
 
-    bad=$(awk '
-        /Unknown command-line option/ { print "  flag desconocido: " $NF; next }
+    bad=$(awk -v t_unk="$(L "flag desconocido" "unknown flag")" -v t_inv="$(L "valor inválido para" "invalid value for")" '
+        /Unknown command-line option/ { print "  " t_unk ": " $NF; next }
         /^  In command-line option /   { opt = $NF; next }
-        /Invalid value:/ && opt != ""  { print "  valor inválido para " opt ": " $NF }
+        /Invalid value:/ && opt != ""  { print "  " t_inv " " opt ": " $NF }
     ' <<< "$out")
 
     if [ -n "$bad" ]; then
-        echo "ERROR: GROMACS rechaza los flags de mdrun indicados:" >&2
+        echo "$(L "ERROR: GROMACS rechaza los flags de mdrun indicados:" "ERROR: GROMACS rejects the given mdrun flags:")" >&2
         echo "$bad" >&2
-        echo "Flags válidos para esta versión: $GMX_EXE mdrun -h" >&2
+        echo "$(L "Flags válidos para esta versión: $GMX_EXE mdrun -h" "Valid flags for this version: $GMX_EXE mdrun -h")" >&2
         exit 1
     fi
 }
@@ -395,7 +546,7 @@ if ! user_has_flag v && ! user_has_flag nov; then
     MDRUN_DEFAULT_ARGS+=(-v)
 fi
 if user_has_flag nov; then
-    cli_warn "Con -nov la barra de progreso solo se actualiza con el .log de GROMACS (cada nstlog pasos)."
+    cli_warn "$(L "Con -nov la barra de progreso solo se actualiza con el .log de GROMACS (cada nstlog pasos)." "With -nov the progress bar is only updated from the GROMACS .log (every nstlog steps).")"
 fi
 if ! user_has_flag pin; then
     MDRUN_DEFAULT_ARGS+=(-pin auto)
@@ -404,13 +555,13 @@ fi
 # Avisos según el tipo de build
 if [ "$GMX_MPI_KIND" = "MPI" ]; then
     if user_has_flag ntmpi || user_has_flag nt; then
-        cli_warn "Este GROMACS usa MPI real: -ntmpi / -nt no se aplican; usa --launcher \"mpirun -np N\" para fijar los ranks."
+        cli_warn "$(L "Este GROMACS usa MPI real: -ntmpi / -nt no se aplican; usa --launcher \"mpirun -np N\" para fijar los ranks." "This GROMACS uses real MPI: -ntmpi / -nt do not apply; use --launcher \"mpirun -np N\" to set the ranks.")"
     fi
     if [ "${#MDRUN_LAUNCHER_ARR[@]}" -eq 0 ]; then
-        echo "Nota: build MPI sin --launcher; mdrun se ejecutará con 1 rank. Para más: --launcher \"mpirun -np N\"" >&2
+        echo "$(L "Nota: build MPI sin --launcher; mdrun se ejecutará con 1 rank. Para más: --launcher \"mpirun -np N\"" "Note: MPI build without --launcher; mdrun will run with 1 rank. For more: --launcher \"mpirun -np N\"")" >&2
     fi
 elif [ "${#MDRUN_LAUNCHER_ARR[@]}" -gt 0 ]; then
-    cli_warn "--launcher indicado, pero este GROMACS no es MPI real; el launcher se usará de todos modos."
+    cli_warn "$(L "--launcher indicado, pero este GROMACS no es MPI real; el launcher se usará de todos modos." "--launcher given, but this GROMACS is not a real MPI build; the launcher will be used anyway.")"
 fi
 
 # Línea de comando de mdrun como ARRAY (sin eval; cada argumento viaja literal).
@@ -451,7 +602,7 @@ select_base_file() {
 
     if [ -n "$user_val" ]; then
         if [ ! -f "$user_val" ]; then
-            echo "ERROR: el archivo .$ext indicado no existe: $user_val" >&2
+            echo "$(L "ERROR: el archivo .$ext indicado no existe: $user_val" "ERROR: the given .$ext file does not exist: $user_val")" >&2
             return 1
         fi
         printf '%s' "$user_val"
@@ -461,7 +612,7 @@ select_base_file() {
     mapfile -t found < <(find "$base_dir" -maxdepth 1 -name "*.$ext" -type f | sort)
     case "${#found[@]}" in
         0)
-            echo "ERROR: No se encontró archivo .$ext en la carpeta '$base_dir'" >&2
+            echo "$(L "ERROR: No se encontró archivo .$ext en la carpeta '$base_dir'" "ERROR: No .$ext file found in folder '$base_dir'")" >&2
             return 1
             ;;
         1)
@@ -469,11 +620,11 @@ select_base_file() {
             return 0
             ;;
         *)
-            echo "ERROR: Hay ${#found[@]} archivos .$ext en '$base_dir' y no se elige uno al azar:" >&2
+            echo "$(L "ERROR: Hay ${#found[@]} archivos .$ext en '$base_dir' y no se elige uno al azar:" "ERROR: There are ${#found[@]} .$ext files in '$base_dir' and none is picked at random:")" >&2
             for f in "${found[@]}"; do
                 echo "         $f" >&2
             done
-            echo "       Deja uno solo en '$base_dir' o indica el correcto con --${ext} <archivo>." >&2
+            echo "$(L "       Deja uno solo en '$base_dir' o indica el correcto con --${ext} <archivo>." "       Leave only one in '$base_dir' or choose the right one with --${ext} <file>.")" >&2
             return 1
             ;;
     esac
@@ -484,7 +635,7 @@ init_gro=""
 if [ -z "$EXTEND_TARGET" ]; then
     # Verificar que la carpeta Base existe (salvo que ambos archivos se den explícitamente)
     if [ ! -d "$base_dir" ] && { [ -z "$USER_TOP" ] || [ -z "$USER_GRO" ]; }; then
-        echo "ERROR: No se encuentra la carpeta '$base_dir'" >&2
+        echo "$(L "ERROR: No se encuentra la carpeta '$base_dir'" "ERROR: Folder '$base_dir' not found")" >&2
         exit 1
     fi
 
@@ -492,7 +643,7 @@ if [ -z "$EXTEND_TARGET" ]; then
     init_gro_file=$(select_base_file gro "$USER_GRO") || exit 1
 
     # Mostrar archivos detectados
-    echo "Archivos base seleccionados:"
+    echo "$(L "Archivos base seleccionados:" "Selected base files:")"
     echo "  TOP: $top_file"
     echo "  GRO: $init_gro_file"
     echo ""
@@ -524,16 +675,16 @@ show_simulation_start_banner() {
     local system_name="GROMACS MD Simulation"
 
     # Crear nombre del archivo de log
-    LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y%m%d_%H%M%S).log"
+    LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y.%m.%d_%H.%M.%S).log"
 
     # Banner para consola
     echo ""
     echo "╔════════════════════════════════════════════╗"
-    echo "          INICIO DE SIMULACIÓN              "
+    echo "          $(L "INICIO DE SIMULACIÓN" "SIMULATION START")              "
     echo "╠════════════════════════════════════════════╣"
-    echo "  Fecha: $current_date               "
-    echo "  Sistema: $system_name            "
-    echo "  Archivos base detectados en carpeta 'Base'"
+    echo "  $(L "Fecha" "Date"): $current_date               "
+    echo "  $(L "Sistema" "System"): $system_name            "
+    echo "$(L "  Archivos base detectados en carpeta 'Base'" "  Base files detected in folder 'Base'")"
     echo "  TOP: $(basename "$top")"
     echo "  GRO: $(basename "$init_gro")"
     echo "╚════════════════════════════════════════════╝"
@@ -542,11 +693,11 @@ show_simulation_start_banner() {
     # Escribir al archivo de log
     {
         echo "╔════════════════════════════════════════════╗"
-        echo "           INICIO DE SIMULACIÓN              "
+        echo "           $(L "INICIO DE SIMULACIÓN" "SIMULATION START")              "
         echo "╠════════════════════════════════════════════╣"
-        echo "  Fecha: $current_date               "
-        echo "  Sistema: $system_name            "
-        echo "  Archivos base: $(basename "$top"), $(basename "$init_gro")"
+        echo "  $(L "Fecha" "Date"): $current_date               "
+        echo "  $(L "Sistema" "System"): $system_name            "
+        echo "$(L "  Archivos base: $(basename "$top"), $(basename "$init_gro")" "  Base files: $(basename "$top"), $(basename "$init_gro")")"
         echo "╚════════════════════════════════════════════╝"
         echo ""
     } > "$LOG_FILE"
@@ -561,16 +712,16 @@ show_simulation_end_banner() {
     local minutes=$(((execution_time % 3600) / 60))
     local seconds=$((execution_time % 60))
     local formatted_time=$(printf "%02d:%02d:%02d" $hours $minutes $seconds)
-    local status="${1:-Completado}"  # Estado por defecto
+    local status="$(L "${1:-Completado}" "${1:-Completed}")"  # Estado por defecto
 
     # Banner para consola
     echo ""
     echo "╔════════════════════════════════════════════╗"
-    echo "           FINAL DE SIMULACIÓN               "
+    echo "           $(L "FINAL DE SIMULACIÓN" "SIMULATION END")               "
     echo "╠════════════════════════════════════════════╣"
-    echo "  Fecha: $current_date               "
-    echo "  Estado: $status                       "
-    echo "  Tiempo ejecución: $formatted_time                "
+    echo "  $(L "Fecha" "Date"): $current_date               "
+    echo "  $(L "Estado" "Status"): $status                       "
+    echo "  $(L "Tiempo ejecución" "Run time"): $formatted_time                "
     echo "╚════════════════════════════════════════════╝"
     echo ""
 
@@ -578,11 +729,11 @@ show_simulation_end_banner() {
     {
         echo ""
         echo "╔════════════════════════════════════════════╗"
-        echo "           FINAL DE SIMULACIÓN               "
+        echo "           $(L "FINAL DE SIMULACIÓN" "SIMULATION END")               "
         echo "╠════════════════════════════════════════════╣"
-        echo "  Fecha: $current_date               "
-        echo "  Estado: $status                       "
-        echo "  Tiempo ejecución: $formatted_time                "
+        echo "  $(L "Fecha" "Date"): $current_date               "
+        echo "  $(L "Estado" "Status"): $status                       "
+        echo "  $(L "Tiempo ejecución" "Run time"): $formatted_time                "
         echo "╚════════════════════════════════════════════╝"
         echo ""
     } >> "$LOG_FILE"
@@ -597,21 +748,21 @@ show_individual_simulation_start() {
 
     # Mapear códigos a nombres completos
     case $sim_type in
-        "MIN") sim_name="MINIMIZACIÓN" ;;
+        "MIN") sim_name="$(L "MINIMIZACIÓN" "MINIMIZATION")" ;;
         "ANE") sim_name="ANNEALING" ;;
-        "NPT") sim_name="EQUILIBRIO NPT" ;;
-        "NVT") sim_name="PRODUCCIÓN NVT" ;;
+        "NPT") sim_name="$(L "EQUILIBRIO NPT" "NPT EQUILIBRATION")" ;;
+        "NVT") sim_name="$(L "PRODUCCIÓN NVT" "NVT PRODUCTION")" ;;
         *) sim_name="$sim_type" ;;
     esac
 
     # Banner para consola
     echo ""
     echo "╔════════════════════════════════════════════╗"
-    echo "          INICIO - $sim_name            "
+    echo "          $(L "INICIO" "START") - $sim_name            "
     echo "╠════════════════════════════════════════════╣"
-    echo "  Fecha: $current_date               "
-    echo "  Carpeta: $folder                          "
-    echo "  Simulación: $sim_type                            "
+    echo "  $(L "Fecha" "Date"): $current_date               "
+    echo "  $(L "Carpeta" "Folder"): $folder                          "
+    echo "  $(L "Simulación" "Simulation"): $sim_type                            "
     echo "╚════════════════════════════════════════════╝"
     # Barra global (justo debajo del mensaje de inicio); la barra de pasos
     # se dibuja en la línea siguiente cuando arranca mdrun
@@ -621,11 +772,11 @@ show_individual_simulation_start() {
     {
         echo ""
         echo "╔════════════════════════════════════════════╗"
-        echo "          INICIO - $sim_name            "
+        echo "          $(L "INICIO" "START") - $sim_name            "
         echo "╠════════════════════════════════════════════╣"
-        echo "  Fecha: $current_date               "
-        echo "  Carpeta: $folder                          "
-        echo "  Simulación: $sim_type                            "
+        echo "  $(L "Fecha" "Date"): $current_date               "
+        echo "  $(L "Carpeta" "Folder"): $folder                          "
+        echo "  $(L "Simulación" "Simulation"): $sim_type                            "
         echo "╚════════════════════════════════════════════╝"
         echo ""
     } >> "$LOG_FILE"
@@ -642,10 +793,10 @@ show_individual_simulation_end() {
 
     # Mapear códigos a nombres completos
     case $sim_type in
-        "MIN") sim_name="MINIMIZACIÓN" ;;
+        "MIN") sim_name="$(L "MINIMIZACIÓN" "MINIMIZATION")" ;;
         "ANE") sim_name="ANNEALING" ;;
-        "NPT") sim_name="EQUILIBRIO NPT" ;;
-        "NVT") sim_name="PRODUCCIÓN NVT" ;;
+        "NPT") sim_name="$(L "EQUILIBRIO NPT" "NPT EQUILIBRATION")" ;;
+        "NVT") sim_name="$(L "PRODUCCIÓN NVT" "NVT PRODUCTION")" ;;
         *) sim_name="$sim_type" ;;
     esac
 
@@ -657,12 +808,12 @@ show_individual_simulation_end() {
     # Banner para consola
     echo ""
     echo "╔════════════════════════════════════════════╗"
-    echo "          FINAL - $sim_name                "
+    echo "          $(L "FINAL" "END") - $sim_name                "
     echo "╠════════════════════════════════════════════╣"
-    echo "  Fecha: $current_date               "
-    echo "  Carpeta: $folder                          "
-    echo "  Estado: $status                          "
-    echo "  Tiempo: $execution_time                    "
+    echo "  $(L "Fecha" "Date"): $current_date               "
+    echo "  $(L "Carpeta" "Folder"): $folder                          "
+    echo "  $(L "Estado" "Status"): $status                          "
+    echo "  $(L "Tiempo" "Time"): $execution_time                    "
     echo "╚════════════════════════════════════════════╝"
     echo ""
 
@@ -670,12 +821,12 @@ show_individual_simulation_end() {
     {
         echo ""
         echo "╔════════════════════════════════════════════╗"
-        echo "          FINAL - $sim_name                "
+        echo "          $(L "FINAL" "END") - $sim_name                "
         echo "╠════════════════════════════════════════════╣"
-        echo "  Fecha: $current_date               "
-        echo "  Carpeta: $folder                          "
-        echo "  Estado: $status                       "
-        echo "  Tiempo: $execution_time                    "
+        echo "  $(L "Fecha" "Date"): $current_date               "
+        echo "  $(L "Carpeta" "Folder"): $folder                          "
+        echo "  $(L "Estado" "Status"): $status                       "
+        echo "  $(L "Tiempo" "Time"): $execution_time                    "
         echo "╚════════════════════════════════════════════╝"
         echo ""
     } >> "$LOG_FILE"
@@ -704,7 +855,7 @@ log_message() {
 
     # Si no se ha inicializado el archivo de log, usar nombre por defecto
     if [ -z "$LOG_FILE" ]; then
-        LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y%m%d_%H%M%S).log"
+        LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y.%m.%d_%H.%M.%S).log"
     fi
 
     # Formatear timestamp
@@ -714,8 +865,8 @@ log_message() {
     case $log_type in
         "INFO")
             if [ -n "$folder" ]; then
-                echo "[$timestamp] [INFO] Carpeta $folder: $message" >> "$LOG_FILE"
-                echo "[$timestamp] [INFO] Carpeta $folder: $message"
+                echo "$(L "[$timestamp] [INFO] Carpeta $folder: $message" "[$timestamp] [INFO] Folder $folder: $message")" >> "$LOG_FILE"
+                echo "$(L "[$timestamp] [INFO] Carpeta $folder: $message" "[$timestamp] [INFO] Folder $folder: $message")"
             else
                 echo "[$timestamp] [INFO] $message" >> "$LOG_FILE"
                 echo "[$timestamp] [INFO] $message"
@@ -723,8 +874,8 @@ log_message() {
             ;;
         "SUCCESS")
             if [ -n "$folder" ]; then
-                echo "[$timestamp] [✓] Carpeta $folder: $message" >> "$LOG_FILE"
-                echo "[$timestamp] [✓] Carpeta $folder: $message"
+                echo "$(L "[$timestamp] [✓] Carpeta $folder: $message" "[$timestamp] [✓] Folder $folder: $message")" >> "$LOG_FILE"
+                echo "$(L "[$timestamp] [✓] Carpeta $folder: $message" "[$timestamp] [✓] Folder $folder: $message")"
             else
                 echo "[$timestamp] [✓] $message" >> "$LOG_FILE"
                 echo "[$timestamp] [✓] $message"
@@ -732,8 +883,8 @@ log_message() {
             ;;
         "ERROR")
             if [ -n "$folder" ]; then
-                echo "[$timestamp] [✗] Carpeta $folder: ERROR - $message" >> "$LOG_FILE"
-                echo "[$timestamp] [✗] Carpeta $folder: ERROR - $message"
+                echo "$(L "[$timestamp] [✗] Carpeta $folder: ERROR - $message" "[$timestamp] [✗] Folder $folder: ERROR - $message")" >> "$LOG_FILE"
+                echo "$(L "[$timestamp] [✗] Carpeta $folder: ERROR - $message" "[$timestamp] [✗] Folder $folder: ERROR - $message")"
             else
                 echo "[$timestamp] [✗] ERROR - $message" >> "$LOG_FILE"
                 echo "[$timestamp] [✗] ERROR - $message"
@@ -742,16 +893,16 @@ log_message() {
         "WARNING")
             warning_count=$((warning_count + 1))
             if [ -n "$folder" ]; then
-                echo "[$timestamp] [⚠ ] Carpeta $folder: ADVERTENCIA - $message" >> "$LOG_FILE"
-                echo "[$timestamp] [⚠ ] Carpeta $folder: ADVERTENCIA - $message"
+                echo "$(L "[$timestamp] [⚠ ] Carpeta $folder: ADVERTENCIA - $message" "[$timestamp] [⚠ ] Folder $folder: WARNING - $message")" >> "$LOG_FILE"
+                echo "$(L "[$timestamp] [⚠ ] Carpeta $folder: ADVERTENCIA - $message" "[$timestamp] [⚠ ] Folder $folder: WARNING - $message")"
             else
-                echo "[$timestamp] [⚠ ] ADVERTENCIA - $message" >> "$LOG_FILE"
-                echo "[$timestamp] [⚠ ] ADVERTENCIA - $message"
+                echo "$(L "[$timestamp] [⚠ ] ADVERTENCIA - $message" "[$timestamp] [⚠ ] WARNING - $message")" >> "$LOG_FILE"
+                echo "$(L "[$timestamp] [⚠ ] ADVERTENCIA - $message" "[$timestamp] [⚠ ] WARNING - $message")"
             fi
             ;;
         "PROGRESS")
-            echo "[$timestamp] [PROGRESO] $message" >> "$LOG_FILE"
-            echo "[$timestamp] [PROGRESO] $message"
+            echo "$(L "[$timestamp] [PROGRESO] $message" "[$timestamp] [PROGRESS] $message")" >> "$LOG_FILE"
+            echo "$(L "[$timestamp] [PROGRESO] $message" "[$timestamp] [PROGRESS] $message")"
             ;;
     esac
 }
@@ -769,26 +920,26 @@ log_summary() {
 
     {
         echo ""
-        echo "========== RESUMEN FINAL =========="
-        echo "Simulaciones correctas: $total_processed"
-        echo "Errores encontrados: $errors"
-        echo "Fallos de posprocesamiento (gmx energy, mdrun OK): $postproc"
-        echo "Bloqueadas por dependencias / cola detenida: $blocked"
-        echo "Advertencias: $warnings"
-        echo "Estado final: $status"
+        echo "$(L "========== RESUMEN FINAL ==========" "========== FINAL SUMMARY ==========")"
+        echo "$(L "Simulaciones correctas: $total_processed" "Successful simulations: $total_processed")"
+        echo "$(L "Errores encontrados: $errors" "Errors found: $errors")"
+        echo "$(L "Fallos de posprocesamiento (gmx energy, mdrun OK): $postproc" "Post-processing failures (gmx energy, mdrun OK): $postproc")"
+        echo "$(L "Bloqueadas por dependencias / cola detenida: $blocked" "Blocked by dependencies / stopped queue: $blocked")"
+        echo "$(L "Advertencias: $warnings" "Warnings: $warnings")"
+        echo "$(L "Estado final: $status" "Final status: $status")"
         echo "==================================="
         echo ""
     } >> "$LOG_FILE"
 
     # Mostrar banner de finalización
     if [ "$errors" -gt 0 ] || [ "$blocked" -gt 0 ]; then
-        show_simulation_end_banner "✗ Con errores ($errors; bloqueadas: $blocked)"
+        show_simulation_end_banner "$(L "✗ Con errores ($errors; bloqueadas: $blocked)" "✗ With errors ($errors; blocked: $blocked)")"
     elif [ "$postproc" -gt 0 ]; then
-        show_simulation_end_banner "✗ Posprocesamiento incompleto ($postproc)"
+        show_simulation_end_banner "$(L "✗ Posprocesamiento incompleto ($postproc)" "✗ Incomplete post-processing ($postproc)")"
     elif [ "$warnings" -eq 0 ]; then
-        show_simulation_end_banner "✓ Éxito"
+        show_simulation_end_banner "$(L "✓ Éxito" "✓ Success")"
     else
-        show_simulation_end_banner "✓ Éxito (advertencias: $warnings)"
+        show_simulation_end_banner "$(L "✓ Éxito (advertencias: $warnings)" "✓ Success (warnings: $warnings)")"
     fi
 }
 
@@ -812,15 +963,15 @@ execute_gromacs_command() {
     {
         echo ""
         echo "────────────────────────────────────────────"
-        echo "[$timestamp] EJECUTANDO: $command_description"
-        echo "COMANDO: ${cmd_str% }"
-        echo "DIRECTORIO ACTUAL: $(pwd)"
+        echo "[$timestamp] $(L "EJECUTANDO" "RUNNING"): $command_description"
+        echo "$(L "COMANDO" "COMMAND"): ${cmd_str% }"
+        echo "$(L "DIRECTORIO ACTUAL" "WORKING DIRECTORY"): $(pwd)"
         echo "────────────────────────────────────────────"
     } >> "$LOG_FILE"
 
     # Mostrar en consola qué comando se está ejecutando
     if [ "$show_output" = "true" ]; then
-        echo "[$timestamp] Ejecutando: $command_description"
+        echo "$(L "[$timestamp] Ejecutando: $command_description" "[$timestamp] Running: $command_description")"
     fi
 
     # Ejecutar el comando y capturar salida en tiempo real
@@ -843,7 +994,7 @@ execute_gromacs_command() {
     {
         echo "────────────────────────────────────────────"
         if [ $exit_code -eq 0 ]; then
-            echo "[$timestamp] ✓ COMPLETADO: $command_description (Exit code: $exit_code)"
+            echo "[$timestamp] ✓ $(L "COMPLETADO" "COMPLETED"): $command_description (Exit code: $exit_code)"
         else
             echo "[$timestamp] ✗ ERROR: $command_description (Exit code: $exit_code)"
         fi
@@ -864,7 +1015,7 @@ show_grompp_diagnostics() {
         p && /^[ \t]*$/ { p = 0 }
     ')
     if [ -n "$diag" ]; then
-        echo "Diagnóstico de grompp (también en $LOG_FILE):"
+        echo "$(L "Diagnóstico de grompp (también en $LOG_FILE):" "grompp diagnostics (also in $LOG_FILE):")"
         echo "$diag"
     fi
 }
@@ -987,7 +1138,7 @@ render_global_bar() {
     [ -t 1 ] || return 0
     (( TOTAL_SIMULATIONS > 0 )) || return 0
     local pct=$(( 100 * attempted_count / TOTAL_SIMULATIONS ))
-    printf "Sim %d/%d en curso · %d/%d procesadas (%d%%)\n" \
+    printf "$(L "Sim %d/%d en curso · %d/%d procesadas (%d%%)\n" "Sim %d/%d running · %d/%d processed (%d%%)\n")" \
         "$CURRENT_SIM" "$TOTAL_SIMULATIONS" "$attempted_count" "$TOTAL_SIMULATIONS" "$pct"
 }
 
@@ -997,28 +1148,72 @@ render_global_bar() {
 report_queue_status() {
     (( TOTAL_SIMULATIONS > 0 )) || return 0
     local pct=$(( 100 * attempted_count / TOTAL_SIMULATIONS ))
-    local msg="Cola: $attempted_count/$TOTAL_SIMULATIONS procesadas ($pct%) · ✓ $processed_count  ✗ $error_count"
-    (( postproc_count > 0 )) && msg="$msg  ⚠ $postproc_count (solo gmx energy)"
-    (( blocked_count > 0 )) && msg="$msg  ⊘ $blocked_count bloqueadas"
+    local msg="$(L "Cola: $attempted_count/$TOTAL_SIMULATIONS procesadas ($pct%) · ✓ $processed_count  ✗ $error_count" "Queue: $attempted_count/$TOTAL_SIMULATIONS processed ($pct%) · ✓ $processed_count  ✗ $error_count")"
+    (( postproc_count > 0 )) && msg="$(L "$msg  ⚠ $postproc_count (solo gmx energy)" "$msg  ⚠ $postproc_count (gmx energy only)")"
+    (( blocked_count > 0 )) && msg="$(L "$msg  ⊘ $blocked_count bloqueadas" "$msg  ⊘ $blocked_count blocked")"
     if (( attempted_count >= TOTAL_SIMULATIONS )); then
-        msg="$msg · cola finalizada"
+        msg="$(L "$msg · cola finalizada" "$msg · queue finished")"
     fi
     log_message "PROGRESS" "$msg"
 }
 
 # Barra de pasos de la simulación en curso (sin salto de línea)
-#   $1 = paso actual, $2 = nsteps, $3 = prefijo (opcional)
+#   $1 = paso actual, $2 = nsteps, $3 = prefijo (opcional),
+#   $4 = texto de ETA (opcional, ej: " · ETA Mié 02/12 · 14:30:12")
 render_step_bar() {
-    local step="$1" total="$2" prefix="${3:-Paso}"
+    local step="$1" total="$2" prefix="${3:-$(L "Paso" "Step")}" eta="${4:-}"
     [ -t 1 ] || return 0
     local tag
     tag=$(queue_tag)
     if (( total > 0 )); then
-        render_bar "$step" "$total" "$prefix $step/$total$tag"
+        render_bar "$step" "$total" "$prefix $step/$total$tag$eta"
     else
-        local texto="$prefix $step (nsteps no definido)$tag"
+        local texto="$(L "$prefix $step (nsteps no definido)$tag" "$prefix $step (nsteps not defined)$tag")"
         draw_line "$texto" "${#texto}" "$(tput cols 2>/dev/null || echo 80)"
     fi
+}
+
+# Hora estimada de término (ETA) a partir de la velocidad observada de mdrun.
+#   $1 = paso actual, $2 = nsteps, $3 = paso de referencia, $4 = epoch de referencia
+#   (primer paso visto en este mdrun y el instante en que se vio; así no cuenta
+#   el arranque de mdrun ni los pasos ya hechos antes de un -cpi).
+# Imprime " · ETA Mié 02/12 · 14:30:12" (inglés: " · ETA Wed 02 Dec · 14:30:12")
+# (+ "(+1d)" si termina otro día), o
+# " · ETA calculando…" si aún no hay datos suficientes. Sin nsteps no imprime nada.
+format_step_eta() {
+    local step="$1" total="$2" ref_step="$3" ref_time="$4"
+    (( total > 0 )) || return 0
+    local now elapsed done_steps
+    now=$(date +%s)
+    elapsed=$(( now - ref_time ))
+    done_steps=$(( step - ref_step ))
+    # Al menos 5 s de medida y algún paso avanzado
+    if (( ref_time <= 0 || elapsed < 5 || done_steps <= 0 )); then
+        printf ' · ETA %s' "$(L 'calculando…' 'calculating…')"
+        return 0
+    fi
+    local remaining=$(( total - step ))
+    (( remaining < 0 )) && remaining=0
+    # segundos restantes = pasos restantes * (tiempo / pasos hechos), redondeado
+    local secs=$(( (remaining * elapsed + done_steps / 2) / done_steps ))
+    local end=$(( now + secs ))
+    local -a dias
+    if [ "$UI_LANG" = "en" ]; then
+        dias=(Sun Mon Tue Wed Thu Fri Sat)
+    else
+        dias=(Dom Lun Mar Mié Jue Vie Sáb)
+    fi
+    local wd fecha hora extra=""
+    wd=$(date -d "@$end" +%w 2>/dev/null) || return 0
+    if [ "$UI_LANG" = "en" ]; then
+        fecha=$(LC_TIME=C date -d "@$end" '+%d %b')
+    else
+        fecha=$(date -d "@$end" +%d/%m)
+    fi
+    hora=$(date -d "@$end" +%H:%M:%S)
+    local ddiff=$(( ( $(date -d "$(date -d "@$end" +%F)" +%s) - $(date -d "$(date +%F)" +%s) + 43200 ) / 86400 ))
+    (( ddiff > 0 )) && extra=" (+${ddiff}d)"
+    printf ' · ETA %s %s · %s%s' "${dias[$wd]}" "$fecha" "$hora" "$extra"
 }
 
 # Lee un valor de un .mdp (ignora comentarios, mayúsculas y guiones/guiones bajos)
@@ -1098,9 +1293,9 @@ run_mdrun_with_progress() {
     {
         echo ""
         echo "────────────────────────────────────────────"
-        echo "[$timestamp] EJECUTANDO: $description"
-        echo "COMANDO: $(printf '%q ' "${MDRUN_CMD[@]}" | sed 's/ $//')"
-        echo "DIRECTORIO ACTUAL: $(pwd)"
+        echo "[$timestamp] $(L "EJECUTANDO" "RUNNING"): $description"
+        echo "$(L "COMANDO" "COMMAND"): $(printf '%q ' "${MDRUN_CMD[@]}" | sed 's/ $//')"
+        echo "$(L "DIRECTORIO ACTUAL" "WORKING DIRECTORY"): $(pwd)"
         echo "────────────────────────────────────────────"
     } >> "$LOG_FILE"
 
@@ -1126,10 +1321,23 @@ run_mdrun_with_progress() {
     # (SIGWINCH), la espera se interrumpe y la barra se borra y redibuja ya.
     BAR_LAST_LEN=0
     trap ':' WINCH
-    local step=0
+    local step=0 eta="" ref_step=-1 ref_time=0
+    local step_word
+    step_word=$(L "Paso" "Step")
+    # La minimización puede converger mucho antes de nsteps: ahí no hay ETA fiable
+    local show_eta=1
+    case "$integrator" in steep|cg|l-bfgs) show_eta=0 ;; esac
     while kill -0 "$mdrun_pid" 2>/dev/null; do
         step=$(get_current_step_from_log "$start_off" "${deffnm}.log")
-        render_step_bar "$step" "$nsteps"
+        if (( show_eta && nsteps > 0 )); then
+            # Referencia: primer paso > 0 observado (tras el arranque / -cpi)
+            if (( ref_step < 0 && step > 0 )); then
+                ref_step=$step
+                ref_time=$(date +%s)
+            fi
+            eta=$(format_step_eta "$step" "$nsteps" "$ref_step" "$ref_time")
+        fi
+        render_step_bar "$step" "$nsteps" "$step_word" "$eta"
         sleep 1 &
         wait $! 2>/dev/null
     done
@@ -1145,16 +1353,16 @@ run_mdrun_with_progress() {
             case "$integrator" in
                 steep|cg|l-bfgs)
                     # Minimización: puede converger antes de nsteps
-                    render_bar "$nsteps" "$nsteps" "✓ Terminó en paso $step (máx. $nsteps)$tag" ;;
+                    render_bar "$nsteps" "$nsteps" "$(L "✓ Terminó en paso $step (máx. $nsteps)$tag" "✓ Finished at step $step (max. $nsteps)$tag")" ;;
                 *)
-                    render_bar "$nsteps" "$nsteps" "✓ Paso $nsteps/$nsteps$tag" ;;
+                    render_bar "$nsteps" "$nsteps" "$(L "✓ Paso $nsteps/$nsteps$tag" "✓ Step $nsteps/$nsteps$tag")" ;;
             esac
         else
-            local texto="✓ Terminó en paso $step$tag"
+            local texto="$(L "✓ Terminó en paso $step$tag" "✓ Finished at step $step$tag")"
             draw_line "$texto" "${#texto}" "$(tput cols 2>/dev/null || echo 80)"
         fi
     else
-        render_step_bar "$step" "$nsteps" "✗ Paso"
+        render_step_bar "$step" "$nsteps" "$(L "✗ Paso" "✗ Step")"
     fi
     echo ""
     trap - WINCH
@@ -1165,7 +1373,7 @@ run_mdrun_with_progress() {
     {
         echo "────────────────────────────────────────────"
         if [ $exit_code -eq 0 ]; then
-            echo "[$timestamp] ✓ COMPLETADO: $description (Exit code: $exit_code)"
+            echo "[$timestamp] ✓ $(L "COMPLETADO" "COMPLETED"): $description (Exit code: $exit_code)"
         else
             echo "[$timestamp] ✗ ERROR: $description (Exit code: $exit_code)"
         fi
@@ -1202,7 +1410,7 @@ parse_mdp_filename() {
     IFS='-' read -ra parts <<< "$basename"
 
     if [ ${#parts[@]} -lt 4 ]; then
-        echo "ERROR: Formato de archivo MDP incorrecto: $filename" >&2
+        echo "$(L "ERROR: Formato de archivo MDP incorrecto: $filename" "ERROR: Wrong MDP file name format: $filename")" >&2
         return 1
     fi
 
@@ -1343,19 +1551,19 @@ extract_energy_terms() {
     done
 
     if [ -n "$missing" ]; then
-        log_message "WARNING" "Términos no encontrados en $edr:$missing"
+        log_message "WARNING" "$(L "Términos no encontrados en $edr:$missing" "Terms not found in $edr:$missing")"
     fi
     if [ "$found" -eq 0 ]; then
-        log_message "WARNING" "No se genera $out_file (ningún término disponible en $edr)"
+        log_message "WARNING" "$(L "No se genera $out_file (ningún término disponible en $edr)" "$out_file is not generated (no term available in $edr)")"
         return 1
     fi
 
     if ! run_energy "${selection}0"$'\n' "$edr" "$out_file" "$description"; then
-        log_message "ERROR" "gmx energy falló al generar $out_file"
+        log_message "ERROR" "$(L "gmx energy falló al generar $out_file" "gmx energy failed to generate $out_file")"
         return 1
     fi
     if [ ! -s "$out_file" ]; then
-        log_message "ERROR" "gmx energy terminó pero $out_file no existe o está vacío"
+        log_message "ERROR" "$(L "gmx energy terminó pero $out_file no existe o está vacío" "gmx energy finished but $out_file is missing or empty")"
         return 1
     fi
     return 0
@@ -1368,7 +1576,7 @@ extract_energy_files() {
     local rc=0
 
     if ! probe_energy_terms "$edr"; then
-        log_message "ERROR" "No se pudo leer la lista de términos de $edr; no se extraen energías"
+        log_message "ERROR" "$(L "No se pudo leer la lista de términos de $edr; no se extraen energías" "Could not read the term list of $edr; energies are not extracted")"
         return 1
     fi
 
@@ -1460,11 +1668,11 @@ classify_md_state() {
     MD_STATE_REASON=""
 
     if [ ! -d "$sim_path" ]; then
-        MD_STATE_REASON="no existe la carpeta"
+        MD_STATE_REASON="$(L "no existe la carpeta" "the folder does not exist")"
         return 0
     fi
     if [ ! -f "$tpr" ]; then
-        MD_STATE_REASON="no existe el .tpr"
+        MD_STATE_REASON="$(L "no existe el .tpr" "the .tpr does not exist")"
         return 0
     fi
 
@@ -1479,7 +1687,7 @@ classify_md_state() {
     if [[ "$nsteps_tpr" =~ ^-?[0-9]+$ ]] && [[ "$nsteps_mdp" =~ ^-?[0-9]+$ ]] \
         && [ "$nsteps_tpr" != "$nsteps_mdp" ] && [ ! -f "$sim_path/$name.extended" ]; then
         MD_STATE="FAILED"
-        MD_STATE_REASON="el .tpr tiene nsteps=$nsteps_tpr pero el .mdp actual tiene nsteps=$nsteps_mdp (cálculo anterior o .mdp modificado)"
+        MD_STATE_REASON="$(L "el .tpr tiene nsteps=$nsteps_tpr pero el .mdp actual tiene nsteps=$nsteps_mdp (cálculo anterior o .mdp modificado)" "the .tpr has nsteps=$nsteps_tpr but the current .mdp has nsteps=$nsteps_mdp (previous run or modified .mdp)")"
         return 0
     fi
     target="${nsteps_tpr:-$nsteps_mdp}"
@@ -1488,10 +1696,10 @@ classify_md_state() {
     if [ ! -f "$mdlog" ]; then
         if [ -f "$gro" ] || [ -f "$edr" ]; then
             MD_STATE="FAILED"
-            MD_STATE_REASON="hay .gro/.edr pero falta ${name}.log: salidas de origen desconocido"
+            MD_STATE_REASON="$(L "hay .gro/.edr pero falta ${name}.log: salidas de origen desconocido" ".gro/.edr exist but ${name}.log is missing: outputs of unknown origin")"
         else
             MD_STATE="INTERRUPTED"
-            MD_STATE_REASON="existe el .tpr pero mdrun no llegó a escribir el .log"
+            MD_STATE_REASON="$(L "existe el .tpr pero mdrun no llegó a escribir el .log" "the .tpr exists but mdrun never wrote the .log")"
         fi
         return 0
     fi
@@ -1501,7 +1709,7 @@ classify_md_state() {
 
     if [ "$finished" -ne 1 ]; then
         MD_STATE="INTERRUPTED"
-        MD_STATE_REASON="el log no contiene 'Finished mdrun' (último paso registrado: $last_step de ${target:-?})"
+        MD_STATE_REASON="$(L "el log no contiene 'Finished mdrun' (último paso registrado: $last_step de ${target:-?})" "the log does not contain 'Finished mdrun' (last recorded step: $last_step of ${target:-?})")"
         return 0
     fi
 
@@ -1512,19 +1720,19 @@ classify_md_state() {
                 MD_STATE="COMPLETED"
             else
                 MD_STATE="FAILED"
-                MD_STATE_REASON="el log indica fin de mdrun pero falta ${name}.gro"
+                MD_STATE_REASON="$(L "el log indica fin de mdrun pero falta ${name}.gro" "the log shows that mdrun finished but ${name}.gro is missing")"
             fi
             ;;
         *)
             if [[ "$target" =~ ^[0-9]+$ ]] && [ "$target" -gt 0 ] && [ "$last_step" -lt "$target" ]; then
                 MD_STATE="INTERRUPTED"
-                MD_STATE_REASON="mdrun terminó (señal o límite de tiempo) en el paso $last_step de $target"
+                MD_STATE_REASON="$(L "mdrun terminó (señal o límite de tiempo) en el paso $last_step de $target" "mdrun stopped (signal or time limit) at step $last_step of $target")"
             elif [ ! -f "$gro" ] || [ ! -f "$edr" ]; then
                 MD_STATE="FAILED"
-                MD_STATE_REASON="el log indica el paso final pero faltan ${name}.gro y/o ${name}.edr"
+                MD_STATE_REASON="$(L "el log indica el paso final pero faltan ${name}.gro y/o ${name}.edr" "the log shows the final step but ${name}.gro and/or ${name}.edr are missing")"
             else
                 MD_STATE="COMPLETED"
-                MD_STATE_REASON="paso final $last_step de ${target:-?}"
+                MD_STATE_REASON="$(L "paso final $last_step de ${target:-?}" "final step $last_step of ${target:-?}")"
             fi
             ;;
     esac
@@ -1557,38 +1765,38 @@ check_and_continue_simulation() {
             ;;
 
         FAILED)
-            log_message "ERROR" "Estado inconsistente de $simulation_name: $MD_STATE_REASON. No se toca nada; revisa y, si procede, borra la carpeta $sim_path para empezar de cero." "$simulation_folder"
+            log_message "ERROR" "$(L "Estado inconsistente de $simulation_name: $MD_STATE_REASON. No se toca nada; revisa y, si procede, borra la carpeta $sim_path para empezar de cero." "Inconsistent state of $simulation_name: $MD_STATE_REASON. Nothing is touched; check it and, if appropriate, delete the folder $sim_path to start from scratch.")" "$simulation_folder"
             return 2
             ;;
 
         COMPLETED)
             if energy_outputs_present "$sim_path" "$simulation_name"; then
-                log_message "SUCCESS" "Simulación $simulation_name ya completada ($MD_STATE_REASON)" "$simulation_folder"
+                log_message "SUCCESS" "$(L "Simulación $simulation_name ya completada ($MD_STATE_REASON)" "Simulation $simulation_name already completed ($MD_STATE_REASON)")" "$simulation_folder"
                 return 0
             fi
 
             # mdrun YA terminó: NO se repite; solo se re-extraen las energías
-            log_message "INFO" "MD_COMPLETED=yes, ENERGY_EXTRACTION_COMPLETED=no: re-extrayendo energías de $simulation_name" "$simulation_folder"
+            log_message "INFO" "$(L "MD_COMPLETED=yes, ENERGY_EXTRACTION_COMPLETED=no: re-extrayendo energías de $simulation_name" "MD_COMPLETED=yes, ENERGY_EXTRACTION_COMPLETED=no: re-extracting energies of $simulation_name")" "$simulation_folder"
             if ! cd "$sim_path"; then
-                log_message "ERROR" "No se puede cambiar al directorio: $sim_path" "$simulation_folder"
+                log_message "ERROR" "$(L "No se puede cambiar al directorio: $sim_path" "Cannot change to directory: $sim_path")" "$simulation_folder"
                 return 2
             fi
             extract_energy_files "$simulation_name"
             local extract_rc=$?
             cd "$current_dir"
             if [ $extract_rc -ne 0 ]; then
-                log_message "ERROR" "Posprocesamiento fallido en $simulation_name: mdrun está completo, solo falló la extracción de energías" "$simulation_folder"
+                log_message "ERROR" "$(L "Posprocesamiento fallido en $simulation_name: mdrun está completo, solo falló la extracción de energías" "Post-processing failed in $simulation_name: mdrun is complete, only the energy extraction failed")" "$simulation_folder"
                 return 3
             fi
-            log_message "SUCCESS" "Energías de $simulation_name re-extraídas" "$simulation_folder"
+            log_message "SUCCESS" "$(L "Energías de $simulation_name re-extraídas" "Energies of $simulation_name re-extracted")" "$simulation_folder"
             return 0
             ;;
 
         INTERRUPTED)
-            log_message "INFO" "Reiniciando simulación incompleta $simulation_name: $MD_STATE_REASON" "$simulation_folder"
+            log_message "INFO" "$(L "Reiniciando simulación incompleta $simulation_name: $MD_STATE_REASON" "Restarting incomplete simulation $simulation_name: $MD_STATE_REASON")" "$simulation_folder"
 
             if ! cd "$sim_path"; then
-                log_message "ERROR" "No se puede cambiar al directorio: $sim_path" "$simulation_folder"
+                log_message "ERROR" "$(L "No se puede cambiar al directorio: $sim_path" "Cannot change to directory: $sim_path")" "$simulation_folder"
                 return 2
             fi
 
@@ -1596,15 +1804,15 @@ check_and_continue_simulation() {
             local -a resume_args=()
             if [ -f "${simulation_name}.cpt" ]; then
                 resume_args=(-cpi "${simulation_name}.cpt")
-                log_message "INFO" "Continuando desde checkpoint existente" "$simulation_folder"
+                log_message "INFO" "$(L "Continuando desde checkpoint existente" "Continuing from the existing checkpoint")" "$simulation_folder"
             else
-                log_message "WARNING" "No se encontró checkpoint, reiniciando mdrun desde el principio" "$simulation_folder"
+                log_message "WARNING" "$(L "No se encontró checkpoint, reiniciando mdrun desde el principio" "No checkpoint found, restarting mdrun from the beginning")" "$simulation_folder"
             fi
 
             local continue_start_time
             continue_start_time=$(date +%s)
             show_individual_simulation_start "$simulation_name" "$simulation_folder" "-"
-            log_section_separator "REINICIO - $simulation_name - CARPETA $simulation_folder"
+            log_section_separator "$(L "REINICIO - $simulation_name - CARPETA $simulation_folder" "RESTART - $simulation_name - FOLDER $simulation_folder")"
 
             run_mdrun_with_progress "$simulation_name" "MDRUN-CONTINUE-${simulation_name}" "$mdp_abs" "${resume_args[@]}"
             local mdrun_exit_code=$?
@@ -1614,7 +1822,7 @@ check_and_continue_simulation() {
             c_time=$(printf "%02d:%02d:%02d" $((c_elapsed / 3600)) $(((c_elapsed % 3600) / 60)) $((c_elapsed % 60)))
 
             if [ $mdrun_exit_code -ne 0 ]; then
-                log_message "ERROR" "Falló MDRUN al continuar $simulation_name" "$simulation_folder"
+                log_message "ERROR" "$(L "Falló MDRUN al continuar $simulation_name" "MDRUN failed while continuing $simulation_name")" "$simulation_folder"
                 show_individual_simulation_end "$simulation_name" "$simulation_folder" "-" "✗ Error" "$c_time"
                 cd "$current_dir"
                 return 2
@@ -1623,22 +1831,22 @@ check_and_continue_simulation() {
             # Código 0 no basta: el log debe mostrar que se alcanzó el paso final
             classify_md_state "." "$simulation_name" "$mdp_abs"
             if [ "$MD_STATE" != "COMPLETED" ]; then
-                log_message "ERROR" "mdrun devolvió 0 pero $simulation_name no está completa: $MD_STATE_REASON" "$simulation_folder"
-                show_individual_simulation_end "$simulation_name" "$simulation_folder" "-" "✗ Incompleta" "$c_time"
+                log_message "ERROR" "$(L "mdrun devolvió 0 pero $simulation_name no está completa: $MD_STATE_REASON" "mdrun returned 0 but $simulation_name is not complete: $MD_STATE_REASON")" "$simulation_folder"
+                show_individual_simulation_end "$simulation_name" "$simulation_folder" "-" "$(L "✗ Incompleta" "✗ Incomplete")" "$c_time"
                 cd "$current_dir"
                 return 2
             fi
-            log_message "INFO" "MD_COMPLETED=yes para $simulation_name" "$simulation_folder"
+            log_message "INFO" "$(L "MD_COMPLETED=yes para $simulation_name" "MD_COMPLETED=yes for $simulation_name")" "$simulation_folder"
 
             if ! extract_energy_files "$simulation_name"; then
-                log_message "ERROR" "Posprocesamiento fallido en $simulation_name: mdrun completó, falló la extracción de energías" "$simulation_folder"
-                show_individual_simulation_end "$simulation_name" "$simulation_folder" "-" "✓ mdrun OK · ✗ energías" "$c_time"
+                log_message "ERROR" "$(L "Posprocesamiento fallido en $simulation_name: mdrun completó, falló la extracción de energías" "Post-processing failed in $simulation_name: mdrun completed, the energy extraction failed")" "$simulation_folder"
+                show_individual_simulation_end "$simulation_name" "$simulation_folder" "-" "$(L "✓ mdrun OK · ✗ energías" "✓ mdrun OK · ✗ energies")" "$c_time"
                 cd "$current_dir"
                 return 3
             fi
 
-            log_message "SUCCESS" "Simulación $simulation_name completada exitosamente después de reinicio" "$simulation_folder"
-            show_individual_simulation_end "$simulation_name" "$simulation_folder" "-" "✓ Éxito" "$c_time"
+            log_message "SUCCESS" "$(L "Simulación $simulation_name completada exitosamente después de reinicio" "Simulation $simulation_name completed successfully after restart")" "$simulation_folder"
+            show_individual_simulation_end "$simulation_name" "$simulation_folder" "-" "$(L "✓ Éxito" "✓ Success")" "$c_time"
             cd "$current_dir"
             return 0
             ;;
@@ -1665,7 +1873,7 @@ run_simulation_from_mdp() {
     show_individual_simulation_start "$simulation_name" "$simulation_folder" "$order_number"
 
     # Crear separador de sección en el log
-    log_section_separator "SIMULACIÓN $order_number - $simulation_name - CARPETA $simulation_folder"
+    log_section_separator "$(L "SIMULACIÓN $order_number - $simulation_name - CARPETA $simulation_folder" "SIMULATION $order_number - $simulation_name - FOLDER $simulation_folder")"
 
     local sim_start_time
     sim_start_time=$(date +%s)
@@ -1680,15 +1888,15 @@ run_simulation_from_mdp() {
 
     # Verificar entradas ANTES de crear carpetas
     if [ ! -f "$input_coord" ]; then
-        log_message "ERROR" "No se encuentra archivo de coordenadas: $input_coord" "$simulation_folder"
+        log_message "ERROR" "$(L "No se encuentra archivo de coordenadas: $input_coord" "Coordinate file not found: $input_coord")" "$simulation_folder"
         return 1
     fi
     if [ ! -f "$input_top" ]; then
-        log_message "ERROR" "No se encuentra archivo de topología: $input_top" "$simulation_folder"
+        log_message "ERROR" "$(L "No se encuentra archivo de topología: $input_top" "Topology file not found: $input_top")" "$simulation_folder"
         return 1
     fi
     if [ ! -f "$mdp_abs" ]; then
-        log_message "ERROR" "No se encuentra archivo MDP: $mdp_abs" "$simulation_folder"
+        log_message "ERROR" "$(L "No se encuentra archivo MDP: $mdp_abs" "MDP file not found: $mdp_abs")" "$simulation_folder"
         return 1
     fi
 
@@ -1708,18 +1916,18 @@ run_simulation_from_mdp() {
         if is_dynamics_integrator "$cur_integrator" && is_dynamics_integrator "$ref_integrator"; then
             if [ -f "$(resolve_from_root "$ref_dir/$ref_name.cpt")" ]; then
                 ref_cpt=$(resolve_from_root "$ref_dir/$ref_name.cpt")
-                log_message "INFO" "grompp usará el estado de la etapa anterior (-t $ref_dir/$ref_name.cpt)" "$simulation_folder"
+                log_message "INFO" "$(L "grompp usará el estado de la etapa anterior (-t $ref_dir/$ref_name.cpt)" "grompp will use the state of the previous stage (-t $ref_dir/$ref_name.cpt)")" "$simulation_folder"
                 gen_vel=$(get_mdp_value "$mdp_abs" gen-vel)
                 if [ "${gen_vel,,}" = "yes" ]; then
-                    log_message "WARNING" "gen-vel = yes en $mdp_file: grompp regenerará las velocidades y se pierde la continuidad que aporta -t. Revisa el .mdp (gen-vel / continuation)" "$simulation_folder"
+                    log_message "WARNING" "$(L "gen-vel = yes en $mdp_file: grompp regenerará las velocidades y se pierde la continuidad que aporta -t. Revisa el .mdp (gen-vel / continuation)" "gen-vel = yes in $mdp_file: grompp will regenerate the velocities and the continuity provided by -t is lost. Check the .mdp (gen-vel / continuation)")" "$simulation_folder"
                 fi
             else
-                log_message "WARNING" "No existe $ref_dir/$ref_name.cpt: la etapa arranca solo desde el .gro (menor precisión, sin velocidades completas)" "$simulation_folder"
+                log_message "WARNING" "$(L "No existe $ref_dir/$ref_name.cpt: la etapa arranca solo desde el .gro (menor precisión, sin velocidades completas)" "$ref_dir/$ref_name.cpt does not exist: the stage starts from the .gro only (lower precision, no full velocities)")" "$simulation_folder"
             fi
         elif [ -z "$ref_integrator" ]; then
-            log_message "WARNING" "No se pudo leer el integrador de $ref_dir/$ref_name.tpr (gmx dump): no se usa -t y la etapa arranca solo desde el .gro" "$simulation_folder"
+            log_message "WARNING" "$(L "No se pudo leer el integrador de $ref_dir/$ref_name.tpr (gmx dump): no se usa -t y la etapa arranca solo desde el .gro" "Could not read the integrator of $ref_dir/$ref_name.tpr (gmx dump): -t is not used and the stage starts from the .gro only")" "$simulation_folder"
         else
-            log_message "INFO" "Sin -t: la etapa anterior ('$ref_integrator') o esta ('$cur_integrator') no es dinámica" "$simulation_folder"
+            log_message "INFO" "$(L "Sin -t: la etapa anterior ('$ref_integrator') o esta ('$cur_integrator') no es dinámica" "No -t: the previous stage ('$ref_integrator') or this one ('$cur_integrator') is not a dynamics run")" "$simulation_folder"
         fi
     fi
 
@@ -1729,17 +1937,17 @@ run_simulation_from_mdp() {
 
     # Cambiar al directorio de simulación
     if ! cd "$sim_dir"; then
-        log_message "ERROR" "No se puede cambiar al directorio: $sim_dir" "$simulation_folder"
+        log_message "ERROR" "$(L "No se puede cambiar al directorio: $sim_dir" "Cannot change to directory: $sim_dir")" "$simulation_folder"
         return 1
     fi
 
     # Ejecutar grompp (sin -maxwarn salvo autorización explícita)
     if [ -n "$MAXWARN" ]; then
-        log_message "WARNING" "grompp se ejecuta con -maxwarn $MAXWARN autorizado. Motivo: $MAXWARN_REASON" "$simulation_folder"
+        log_message "WARNING" "$(L "grompp se ejecuta con -maxwarn $MAXWARN autorizado. Motivo: $MAXWARN_REASON" "grompp runs with authorized -maxwarn $MAXWARN. Reason: $MAXWARN_REASON")" "$simulation_folder"
     fi
     run_grompp "$mdp_abs" "$input_coord" "$input_top" "${simulation_name}.tpr" "GROMPP-${simulation_name}" "$ref_cpt"
     if [ $? -ne 0 ]; then
-        log_message "ERROR" "Falló GROMPP para $simulation_name (¿WARNING de grompp? revisa el diagnóstico en el log)" "$simulation_folder"
+        log_message "ERROR" "$(L "Falló GROMPP para $simulation_name (¿WARNING de grompp? revisa el diagnóstico en el log)" "GROMPP failed for $simulation_name (grompp WARNING? check the diagnostics in the log)")" "$simulation_folder"
         cd "$current_dir"
         return 1
     fi
@@ -1747,7 +1955,7 @@ run_simulation_from_mdp() {
     # Ejecutar mdrun
     run_mdrun_with_progress "$simulation_name" "MDRUN-${simulation_name}" "$mdp_abs"
     if [ $? -ne 0 ]; then
-        log_message "ERROR" "Falló MDRUN para $simulation_name" "$simulation_folder"
+        log_message "ERROR" "$(L "Falló MDRUN para $simulation_name" "MDRUN failed for $simulation_name")" "$simulation_folder"
         cd "$current_dir"
         return 1
     fi
@@ -1755,17 +1963,17 @@ run_simulation_from_mdp() {
     # Código 0 no basta: el log debe mostrar que se alcanzó el paso final
     classify_md_state "." "$simulation_name" "$mdp_abs"
     if [ "$MD_STATE" != "COMPLETED" ]; then
-        log_message "ERROR" "mdrun devolvió 0 pero $simulation_name no está completa: $MD_STATE_REASON" "$simulation_folder"
+        log_message "ERROR" "$(L "mdrun devolvió 0 pero $simulation_name no está completa: $MD_STATE_REASON" "mdrun returned 0 but $simulation_name is not complete: $MD_STATE_REASON")" "$simulation_folder"
         cd "$current_dir"
         return 1
     fi
-    log_message "INFO" "MD_COMPLETED=yes para $simulation_name" "$simulation_folder"
+    log_message "INFO" "$(L "MD_COMPLETED=yes para $simulation_name" "MD_COMPLETED=yes for $simulation_name")" "$simulation_folder"
 
     # Extraer energías: su fallo es de POSPROCESAMIENTO, no de mdrun
     local post_rc=0
     if ! extract_energy_files "$simulation_name"; then
         post_rc=3
-        log_message "ERROR" "Posprocesamiento fallido en $simulation_name: mdrun completó, falló la extracción de energías (ENERGY_EXTRACTION_COMPLETED=no)" "$simulation_folder"
+        log_message "ERROR" "$(L "Posprocesamiento fallido en $simulation_name: mdrun completó, falló la extracción de energías (ENERGY_EXTRACTION_COMPLETED=no)" "Post-processing failed in $simulation_name: mdrun completed, the energy extraction failed (ENERGY_EXTRACTION_COMPLETED=no)")" "$simulation_folder"
     fi
 
     # Volver al directorio original
@@ -1777,9 +1985,9 @@ run_simulation_from_mdp() {
     sim_formatted_time=$(printf "%02d:%02d:%02d" $((sim_execution_time / 3600)) $(((sim_execution_time % 3600) / 60)) $((sim_execution_time % 60)))
 
     if [ $post_rc -eq 0 ]; then
-        show_individual_simulation_end "$simulation_name" "$simulation_folder" "$order_number" "✓ Éxito" "$sim_formatted_time"
+        show_individual_simulation_end "$simulation_name" "$simulation_folder" "$order_number" "$(L "✓ Éxito" "✓ Success")" "$sim_formatted_time"
     else
-        show_individual_simulation_end "$simulation_name" "$simulation_folder" "$order_number" "✓ mdrun OK · ✗ energías" "$sim_formatted_time"
+        show_individual_simulation_end "$simulation_name" "$simulation_folder" "$order_number" "$(L "✓ mdrun OK · ✗ energías" "✓ mdrun OK · ✗ energies")" "$sim_formatted_time"
     fi
     return $post_rc
 }
@@ -1806,13 +2014,13 @@ dependency_check() {
     case "${SIM_STATUS[$ref_key]:-}" in
         ok|postproc_failed) return 0 ;;
         failed|blocked)
-            DEP_REASON="la etapa de la que depende ($ref_key) falló o quedó bloqueada"
+            DEP_REASON="$(L "la etapa de la que depende ($ref_key) falló o quedó bloqueada" "the stage it depends on ($ref_key) failed or was blocked")"
             return 1
             ;;
     esac
 
     if [ -n "${QUEUED[$ref_key]:-}" ]; then
-        DEP_REASON="la referencia $ref_key está en la cola pero aún no se procesó (revisa la numeración de los .mdp)"
+        DEP_REASON="$(L "la referencia $ref_key está en la cola pero aún no se procesó (revisa la numeración de los .mdp)" "reference $ref_key is in the queue but has not been processed yet (check the numbering of the .mdp files)")"
         return 1
     fi
 
@@ -1821,7 +2029,7 @@ dependency_check() {
     if [ "$MD_STATE" = "COMPLETED" ]; then
         return 0
     fi
-    DEP_REASON="la referencia $ref_key no está completada en disco (estado: $MD_STATE${MD_STATE_REASON:+ — $MD_STATE_REASON})"
+    DEP_REASON="$(L "la referencia $ref_key no está completada en disco (estado: $MD_STATE${MD_STATE_REASON:+ — $MD_STATE_REASON})" "reference $ref_key is not completed on disk (state: $MD_STATE${MD_STATE_REASON:+ — $MD_STATE_REASON})")"
     return 1
 }
 
@@ -1843,87 +2051,87 @@ run_extend_mode() {
     cpt="$sim_dir/$name.cpt"
 
     SIMULATION_START_TIME=$(date +%s)
-    LOG_FILE="$ROOT_DIR/simulation_log_extend_$(date +%Y%m%d_%H%M%S).log"
+    LOG_FILE="$ROOT_DIR/simulation_log_extend_$(date +%Y.%m.%d_%H.%M.%S).log"
     : > "$LOG_FILE"
 
-    log_message "INFO" "Modo extensión: $target (+$EXTEND_PS ps)"
+    log_message "INFO" "$(L "Modo extensión: $target (+$EXTEND_PS ps)" "Extension mode: $target (+$EXTEND_PS ps)")"
     log_message "INFO" "GROMACS: $GMX_EXE ($GMX_INFO)"
 
     if [ ! -f "$tpr" ]; then
-        log_message "ERROR" "No existe $tpr"
+        log_message "ERROR" "$(L "No existe $tpr" "$tpr does not exist")"
         return 1
     fi
     if [ ! -f "$cpt" ]; then
-        log_message "ERROR" "No existe el checkpoint $cpt: sin él no se puede continuar la trayectoria"
+        log_message "ERROR" "$(L "No existe el checkpoint $cpt: sin él no se puede continuar la trayectoria" "Checkpoint $cpt does not exist: without it the trajectory cannot be continued")"
         return 1
     fi
 
     integrator=$(tpr_value "$tpr" integrator)
     if ! is_dynamics_integrator "$integrator"; then
-        log_message "ERROR" "Solo se extienden simulaciones dinámicas (integrador del .tpr: '${integrator:-?}')"
+        log_message "ERROR" "$(L "Solo se extienden simulaciones dinámicas (integrador del .tpr: '${integrator:-?}')" "Only dynamics simulations can be extended (.tpr integrator: '${integrator:-?}')")"
         return 1
     fi
 
     classify_md_state "$sim_dir" "$name"
     if [ "$MD_STATE" != "COMPLETED" ]; then
-        log_message "ERROR" "Solo se extiende una simulación COMPLETADA (estado: $MD_STATE — $MD_STATE_REASON). Si está interrumpida, reanúdala con ./run.sh (sin --extend)."
+        log_message "ERROR" "$(L "Solo se extiende una simulación COMPLETADA (estado: $MD_STATE — $MD_STATE_REASON). Si está interrumpida, reanúdala con ./run.sh (sin --extend)." "Only a COMPLETED simulation can be extended (state: $MD_STATE — $MD_STATE_REASON). If it was interrupted, resume it with ./run.sh (without --extend).")"
         return 1
     fi
 
     ts=$(date +%Y%m%d_%H%M%S)
     if ! cp -p "$tpr" "$sim_dir/$name.pre-extend_$ts.tpr" || ! cp -p "$cpt" "$sim_dir/$name.pre-extend_$ts.cpt"; then
-        log_message "ERROR" "No se pudieron crear las copias de seguridad; no se modifica nada"
+        log_message "ERROR" "$(L "No se pudieron crear las copias de seguridad; no se modifica nada" "The backups could not be created; nothing is modified")"
         return 1
     fi
-    log_message "INFO" "Copias de seguridad: $name.pre-extend_$ts.tpr y $name.pre-extend_$ts.cpt"
+    log_message "INFO" "$(L "Copias de seguridad: $name.pre-extend_$ts.tpr y $name.pre-extend_$ts.cpt" "Backups: $name.pre-extend_$ts.tpr and $name.pre-extend_$ts.cpt")"
 
     # convert-tpr escribe a un archivo temporal; el .tpr solo se reemplaza si salió bien
     if ! execute_gromacs_command "CONVERT-TPR-${name}" false "" \
             "$GMX_EXE" convert-tpr -s "$tpr" -extend "$EXTEND_PS" -o "$sim_dir/$name.extend_tmp.tpr"; then
-        log_message "ERROR" "Falló gmx convert-tpr; el .tpr original no se modificó"
+        log_message "ERROR" "$(L "Falló gmx convert-tpr; el .tpr original no se modificó" "gmx convert-tpr failed; the original .tpr was not modified")"
         rm -f "$sim_dir/$name.extend_tmp.tpr"
         return 1
     fi
-    mv -f "$sim_dir/$name.extend_tmp.tpr" "$tpr" || { log_message "ERROR" "No se pudo reemplazar $tpr"; return 1; }
+    mv -f "$sim_dir/$name.extend_tmp.tpr" "$tpr" || { log_message "ERROR" "$(L "No se pudo reemplazar $tpr" "Could not replace $tpr")"; return 1; }
     echo "$ts extend_ps=$EXTEND_PS" >> "$sim_dir/$name.extended"
 
     new_nsteps=$(tpr_value "$tpr" nsteps)
-    log_message "INFO" "Nuevo nsteps del .tpr: ${new_nsteps:-?}"
+    log_message "INFO" "$(L "Nuevo nsteps del .tpr: ${new_nsteps:-?}" "New nsteps of the .tpr: ${new_nsteps:-?}")"
 
     if ! cd "$sim_dir"; then
-        log_message "ERROR" "No se puede cambiar al directorio: $sim_dir"
+        log_message "ERROR" "$(L "No se puede cambiar al directorio: $sim_dir" "Cannot change to directory: $sim_dir")"
         return 1
     fi
 
     PROGRESS_NSTEPS="$new_nsteps"
     PROGRESS_INTEGRATOR="$integrator"
-    log_section_separator "EXTENSIÓN - $name - +$EXTEND_PS ps"
+    log_section_separator "$(L "EXTENSIÓN - $name - +$EXTEND_PS ps" "EXTENSION - $name - +$EXTEND_PS ps")"
     run_mdrun_with_progress "$name" "MDRUN-EXTEND-${name}" "" -cpi "${name}.cpt"
     local mdrun_rc=$?
     PROGRESS_NSTEPS=""
     PROGRESS_INTEGRATOR=""
 
     if [ $mdrun_rc -ne 0 ]; then
-        log_message "ERROR" "Falló mdrun durante la extensión de $name. El .tpr ya está extendido: puedes reanudar con ./run.sh (usa el .cpt)."
+        log_message "ERROR" "$(L "Falló mdrun durante la extensión de $name. El .tpr ya está extendido: puedes reanudar con ./run.sh (usa el .cpt)." "mdrun failed during the extension of $name. The .tpr is already extended: you can resume with ./run.sh (it uses the .cpt).")"
         cd "$current_dir"
         return 1
     fi
 
     classify_md_state "." "$name"
     if [ "$MD_STATE" != "COMPLETED" ]; then
-        log_message "ERROR" "mdrun devolvió 0 pero la extensión de $name no está completa: $MD_STATE_REASON"
+        log_message "ERROR" "$(L "mdrun devolvió 0 pero la extensión de $name no está completa: $MD_STATE_REASON" "mdrun returned 0 but the extension of $name is not complete: $MD_STATE_REASON")"
         cd "$current_dir"
         return 1
     fi
-    log_message "INFO" "MD_COMPLETED=yes (extensión de $name)"
+    log_message "INFO" "$(L "MD_COMPLETED=yes (extensión de $name)" "MD_COMPLETED=yes (extension of $name)")"
 
     if ! extract_energy_files "$name"; then
-        log_message "ERROR" "La extensión terminó, pero falló la extracción de energías de $name (ENERGY_EXTRACTION_COMPLETED=no)"
+        log_message "ERROR" "$(L "La extensión terminó, pero falló la extracción de energías de $name (ENERGY_EXTRACTION_COMPLETED=no)" "The extension finished, but the energy extraction of $name failed (ENERGY_EXTRACTION_COMPLETED=no)")"
         cd "$current_dir"
         return 3
     fi
     cd "$current_dir"
-    log_message "SUCCESS" "Simulación $name extendida +$EXTEND_PS ps"
+    log_message "SUCCESS" "$(L "Simulación $name extendida +$EXTEND_PS ps" "Simulation $name extended by +$EXTEND_PS ps")"
     return 0
 }
 
@@ -1946,32 +2154,32 @@ fi
 show_simulation_start_banner
 
 # Mostrar información de archivos base detectados
-log_message "INFO" "Usando archivos base:"
+log_message "INFO" "$(L "Usando archivos base:" "Using base files:")"
 log_message "INFO" "  TOP: $top"
 log_message "INFO" "  GRO: $init_gro"
 log_message "INFO" "GROMACS: $GMX_EXE ($GMX_INFO)"
-[ "${#MDRUN_LAUNCHER_ARR[@]}" -gt 0 ] && log_message "INFO" "Launcher mdrun: ${MDRUN_LAUNCHER_ARR[*]}"
-log_message "INFO" "Flags mdrun: ${MDRUN_DEFAULT_ARGS[*]} ${MDRUN_USER_ARGS[*]:-(sin flags adicionales)}"
+[ "${#MDRUN_LAUNCHER_ARR[@]}" -gt 0 ] && log_message "INFO" "$(L "Launcher mdrun: ${MDRUN_LAUNCHER_ARR[*]}" "mdrun launcher: ${MDRUN_LAUNCHER_ARR[*]}")"
+log_message "INFO" "$(L "Flags mdrun: ${MDRUN_DEFAULT_ARGS[*]} ${MDRUN_USER_ARGS[*]:-(sin flags adicionales)}" "mdrun flags: ${MDRUN_DEFAULT_ARGS[*]} ${MDRUN_USER_ARGS[*]:-(no extra flags)}")"
 if [ -n "$MAXWARN" ]; then
-    log_message "WARNING" "grompp con -maxwarn $MAXWARN autorizado. Motivo: $MAXWARN_REASON"
+    log_message "WARNING" "$(L "grompp con -maxwarn $MAXWARN autorizado. Motivo: $MAXWARN_REASON" "grompp with authorized -maxwarn $MAXWARN. Reason: $MAXWARN_REASON")"
 else
-    log_message "INFO" "grompp sin -maxwarn: cualquier WARNING detiene la etapa"
+    log_message "INFO" "$(L "grompp sin -maxwarn: cualquier WARNING detiene la etapa" "grompp without -maxwarn: any WARNING stops the stage")"
 fi
-$STOP_ON_ERROR && log_message "INFO" "--stop-on-error: la cola se detiene ante el primer fallo"
+$STOP_ON_ERROR && log_message "INFO" "$(L "--stop-on-error: la cola se detiene ante el primer fallo" "--stop-on-error: the queue stops at the first failure")"
 
 # Buscar y procesar todos los archivos MDP
-log_message "INFO" "Buscando archivos MDP en carpeta MDPs"
+log_message "INFO" "$(L "Buscando archivos MDP en carpeta MDPs" "Looking for MDP files in folder MDPs")"
 
 # Verificar que existe la carpeta MDPs
 if [ ! -d "MDPs" ]; then
-    log_message "ERROR" "No se encuentra la carpeta MDPs"
+    log_message "ERROR" "$(L "No se encuentra la carpeta MDPs" "Folder MDPs not found")"
     exit 1
 fi
 
 # Leer la lista de MDPs UNA sola vez (para conocer el total y no depender de stdin)
 mapfile -t MDP_LIST < <(find_and_sort_mdps "MDPs")
 TOTAL_SIMULATIONS=${#MDP_LIST[@]}
-log_message "INFO" "Total de simulaciones detectadas: $TOTAL_SIMULATIONS"
+log_message "INFO" "$(L "Total de simulaciones detectadas: $TOTAL_SIMULATIONS" "Total simulations detected: $TOTAL_SIMULATIONS")"
 
 # Registrar qué simulaciones pertenecen a la cola (para validar dependencias)
 for entry in "${MDP_LIST[@]}"; do
@@ -1989,11 +2197,11 @@ for entry in "${MDP_LIST[@]}"; do
     CURRENT_SIM=$((attempted_count + 1))
 
     # Registrar progreso
-    log_message "PROGRESS" "Procesando [$order_number] ($CURRENT_SIM/$TOTAL_SIMULATIONS): $simulation_folder - $simulation_name (Referencia: $reference)"
+    log_message "PROGRESS" "$(L "Procesando [$order_number] ($CURRENT_SIM/$TOTAL_SIMULATIONS): $simulation_folder - $simulation_name (Referencia: $reference)" "Processing [$order_number] ($CURRENT_SIM/$TOTAL_SIMULATIONS): $simulation_folder - $simulation_name (Reference: $reference)")"
 
     # Dependencias: no se usan resultados faltantes o no validados de otra etapa
     if ! dependency_check "$reference" "$simulation_folder" "$simulation_name"; then
-        log_message "ERROR" "Simulación $simulation_name BLOQUEADA: $DEP_REASON" "$simulation_folder"
+        log_message "ERROR" "$(L "Simulación $simulation_name BLOQUEADA: $DEP_REASON" "Simulation $simulation_name BLOCKED: $DEP_REASON")" "$simulation_folder"
         SIM_STATUS["$sim_key"]="blocked"
         blocked_count=$((blocked_count + 1))
         attempted_count=$((attempted_count + 1))
@@ -2015,7 +2223,7 @@ for entry in "${MDP_LIST[@]}"; do
             postproc_count=$((postproc_count + 1))
             ;;
         2)  # Estado inconsistente o reanudación fallida: no se relanza desde cero
-            log_message "ERROR" "No se pudo reanudar/completar $simulation_name; no se relanza desde cero para no sobrescribir .tpr/.cpt. Revisa el log; para empezar de cero borra la carpeta $simulation_folder/$simulation_name" "$simulation_folder"
+            log_message "ERROR" "$(L "No se pudo reanudar/completar $simulation_name; no se relanza desde cero para no sobrescribir .tpr/.cpt. Revisa el log; para empezar de cero borra la carpeta $simulation_folder/$simulation_name" "Could not resume/complete $simulation_name; it is not restarted from scratch so that .tpr/.cpt are not overwritten. Check the log; to start from scratch delete the folder $simulation_folder/$simulation_name")" "$simulation_folder"
             SIM_STATUS["$sim_key"]="failed"
             error_count=$((error_count + 1))
             ;;
@@ -2024,17 +2232,17 @@ for entry in "${MDP_LIST[@]}"; do
             run_rc=$?
             case $run_rc in
                 0)
-                    log_message "SUCCESS" "Simulación $simulation_name completada exitosamente" "$simulation_folder"
+                    log_message "SUCCESS" "$(L "Simulación $simulation_name completada exitosamente" "Simulation $simulation_name completed successfully")" "$simulation_folder"
                     SIM_STATUS["$sim_key"]="ok"
                     processed_count=$((processed_count + 1))
                     ;;
                 3)
-                    log_message "ERROR" "Simulación $simulation_name: mdrun OK, posprocesamiento fallido" "$simulation_folder"
+                    log_message "ERROR" "$(L "Simulación $simulation_name: mdrun OK, posprocesamiento fallido" "Simulation $simulation_name: mdrun OK, post-processing failed")" "$simulation_folder"
                     SIM_STATUS["$sim_key"]="postproc_failed"
                     postproc_count=$((postproc_count + 1))
                     ;;
                 *)
-                    log_message "ERROR" "Falló la simulación $simulation_name" "$simulation_folder"
+                    log_message "ERROR" "$(L "Falló la simulación $simulation_name" "Simulation $simulation_name failed")" "$simulation_folder"
                     SIM_STATUS["$sim_key"]="failed"
                     error_count=$((error_count + 1))
                     ;;
@@ -2047,7 +2255,7 @@ for entry in "${MDP_LIST[@]}"; do
 
     if $STOP_ON_ERROR && [ "${SIM_STATUS[$sim_key]}" = "failed" ]; then
         remaining=$((TOTAL_SIMULATIONS - attempted_count))
-        log_message "ERROR" "--stop-on-error: se detiene la cola tras el fallo de $simulation_name ($remaining simulaciones sin ejecutar)"
+        log_message "ERROR" "$(L "--stop-on-error: se detiene la cola tras el fallo de $simulation_name ($remaining simulaciones sin ejecutar)" "--stop-on-error: the queue stops after the failure of $simulation_name ($remaining simulations not run)")"
         blocked_count=$((blocked_count + remaining))
         queue_aborted=true
         break
@@ -2056,9 +2264,9 @@ done
 
 # Registrar resumen final
 if $queue_aborted; then
-    final_status="Detenida por error"
+    final_status="$(L "Detenida por error" "Stopped by error")"
 else
-    final_status="Completado"
+    final_status="$(L "Completado" "Completed")"
 fi
 log_summary "$processed_count" "$error_count" "$warning_count" "$final_status" "$postproc_count" "$blocked_count"
 
