@@ -524,7 +524,7 @@ show_simulation_start_banner() {
     local system_name="GROMACS MD Simulation"
 
     # Crear nombre del archivo de log
-    LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y%m%d_%H%M%S).log"
+    LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y.%m.%d_%H.%M.%S).log"
 
     # Banner para consola
     echo ""
@@ -704,7 +704,7 @@ log_message() {
 
     # Si no se ha inicializado el archivo de log, usar nombre por defecto
     if [ -z "$LOG_FILE" ]; then
-        LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y%m%d_%H%M%S).log"
+        LOG_FILE="$ROOT_DIR/simulation_log_$(date +%Y.%m.%d_%H.%M.%S).log"
     fi
 
     # Formatear timestamp
@@ -1007,18 +1007,52 @@ report_queue_status() {
 }
 
 # Barra de pasos de la simulación en curso (sin salto de línea)
-#   $1 = paso actual, $2 = nsteps, $3 = prefijo (opcional)
+#   $1 = paso actual, $2 = nsteps, $3 = prefijo (opcional),
+#   $4 = texto de ETA (opcional, ej: " · ETA Mié 02/12 · 14:30:12")
 render_step_bar() {
-    local step="$1" total="$2" prefix="${3:-Paso}"
+    local step="$1" total="$2" prefix="${3:-Paso}" eta="${4:-}"
     [ -t 1 ] || return 0
     local tag
     tag=$(queue_tag)
     if (( total > 0 )); then
-        render_bar "$step" "$total" "$prefix $step/$total$tag"
+        render_bar "$step" "$total" "$prefix $step/$total$tag$eta"
     else
         local texto="$prefix $step (nsteps no definido)$tag"
         draw_line "$texto" "${#texto}" "$(tput cols 2>/dev/null || echo 80)"
     fi
+}
+
+# Hora estimada de término (ETA) a partir de la velocidad observada de mdrun.
+#   $1 = paso actual, $2 = nsteps, $3 = paso de referencia, $4 = epoch de referencia
+#   (primer paso visto en este mdrun y el instante en que se vio; así no cuenta
+#   el arranque de mdrun ni los pasos ya hechos antes de un -cpi).
+# Imprime " · ETA Mié 02/12 · 14:30:12" (+ "(+1d)" si termina otro día), o
+# " · ETA calculando…" si aún no hay datos suficientes. Sin nsteps no imprime nada.
+format_step_eta() {
+    local step="$1" total="$2" ref_step="$3" ref_time="$4"
+    (( total > 0 )) || return 0
+    local now elapsed done_steps
+    now=$(date +%s)
+    elapsed=$(( now - ref_time ))
+    done_steps=$(( step - ref_step ))
+    # Al menos 5 s de medida y algún paso avanzado
+    if (( ref_time <= 0 || elapsed < 5 || done_steps <= 0 )); then
+        printf ' · ETA calculando…'
+        return 0
+    fi
+    local remaining=$(( total - step ))
+    (( remaining < 0 )) && remaining=0
+    # segundos restantes = pasos restantes * (tiempo / pasos hechos), redondeado
+    local secs=$(( (remaining * elapsed + done_steps / 2) / done_steps ))
+    local end=$(( now + secs ))
+    local -a dias=(Dom Lun Mar Mié Jue Vie Sáb)
+    local wd fecha hora extra=""
+    wd=$(date -d "@$end" +%w 2>/dev/null) || return 0
+    fecha=$(date -d "@$end" +%d/%m)
+    hora=$(date -d "@$end" +%H:%M:%S)
+    local ddiff=$(( ( $(date -d "$(date -d "@$end" +%F)" +%s) - $(date -d "$(date +%F)" +%s) + 43200 ) / 86400 ))
+    (( ddiff > 0 )) && extra=" (+${ddiff}d)"
+    printf ' · ETA %s %s · %s%s' "${dias[$wd]}" "$fecha" "$hora" "$extra"
 }
 
 # Lee un valor de un .mdp (ignora comentarios, mayúsculas y guiones/guiones bajos)
@@ -1126,10 +1160,21 @@ run_mdrun_with_progress() {
     # (SIGWINCH), la espera se interrumpe y la barra se borra y redibuja ya.
     BAR_LAST_LEN=0
     trap ':' WINCH
-    local step=0
+    local step=0 eta="" ref_step=-1 ref_time=0
+    # La minimización puede converger mucho antes de nsteps: ahí no hay ETA fiable
+    local show_eta=1
+    case "$integrator" in steep|cg|l-bfgs) show_eta=0 ;; esac
     while kill -0 "$mdrun_pid" 2>/dev/null; do
         step=$(get_current_step_from_log "$start_off" "${deffnm}.log")
-        render_step_bar "$step" "$nsteps"
+        if (( show_eta && nsteps > 0 )); then
+            # Referencia: primer paso > 0 observado (tras el arranque / -cpi)
+            if (( ref_step < 0 && step > 0 )); then
+                ref_step=$step
+                ref_time=$(date +%s)
+            fi
+            eta=$(format_step_eta "$step" "$nsteps" "$ref_step" "$ref_time")
+        fi
+        render_step_bar "$step" "$nsteps" "Paso" "$eta"
         sleep 1 &
         wait $! 2>/dev/null
     done
@@ -1843,7 +1888,7 @@ run_extend_mode() {
     cpt="$sim_dir/$name.cpt"
 
     SIMULATION_START_TIME=$(date +%s)
-    LOG_FILE="$ROOT_DIR/simulation_log_extend_$(date +%Y%m%d_%H%M%S).log"
+    LOG_FILE="$ROOT_DIR/simulation_log_extend_$(date +%Y.%m.%d_%H.%M.%S).log"
     : > "$LOG_FILE"
 
     log_message "INFO" "Modo extensión: $target (+$EXTEND_PS ps)"

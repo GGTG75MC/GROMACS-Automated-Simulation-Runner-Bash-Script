@@ -97,7 +97,7 @@ project/
 ├── 160/
 │   └── NVT/
 │       └── ...
-└── simulation_log_YYYYMMDD_HHMMSS.log
+└── simulation_log_YYYY.MM.DD_HH.MM.SS.log
 ```
 
 ## Progreso y Estado de la Cola
@@ -154,6 +154,19 @@ Como `✓` cuenta las exitosas y `✗` las fallidas, un `6/6` con errores no se 
    - la salida `-v` de `mdrun` en el log del script (formatos `step N, will finish...`, líneas con prefijo de descomposición de dominios, y `Step= N, Dmax=` en minimización);
    - la tabla `Step Time` del `.log` propio de GROMACS (se actualiza cada `nstlog` pasos).
 4. La barra se redibuja ocupando el ancho disponible. Si se redimensiona la ventana (`SIGWINCH`), se borra y redibuja de inmediato.
+
+### Hora estimada de término (ETA)
+
+Junto a los pasos se muestra la hora aproximada en que terminará la simulación en curso:
+
+```
+████████████░░░░░░░░  60%  Paso 30000/50000 · Sim 2/6 · ETA Mié 02/12 · 14:30:12
+```
+
+- Se calcula con la velocidad **medida** de `mdrun`: `pasos restantes × (tiempo transcurrido / pasos avanzados)`, tomando como referencia el primer paso observado. Así no cuenta el tiempo de arranque de `mdrun` ni los pasos ya hechos antes de un reinicio desde `.cpt`.
+- Durante los primeros segundos (o hasta que el paso avanza) aparece `ETA calculando…`.
+- Si la simulación termina otro día se añade `(+Nd)`, p. ej. `ETA Sáb 05/12 · 03:10:44 (+3d)`.
+- No se muestra en minimizaciones (`steep`, `cg`, `l-bfgs`), porque pueden converger mucho antes de `nsteps`, ni cuando `nsteps` no está definido.
 
 ## Selección de GROMACS
 
@@ -391,7 +404,7 @@ Si falta la carpeta `Base`, el `.top` o el `.gro`, el script termina con un erro
 
 ### 2. Logging y banners
 
-- `show_simulation_start_banner()` / `show_simulation_end_banner()`: banners globales (el final incluye el tiempo total). Crea `simulation_log_YYYYMMDD_HHMMSS.log`.
+- `show_simulation_start_banner()` / `show_simulation_end_banner()`: banners globales (el final incluye el tiempo total). Crea `simulation_log_YYYY.MM.DD_HH.MM.SS.log`.
 - `show_individual_simulation_start()` / `show_individual_simulation_end()`: banners por simulación (tipo, carpeta, estado y tiempo).
 - `log_section_separator()`: separadores de sección en el log.
 - `log_message()`: logging unificado con niveles `INFO`, `SUCCESS`, `ERROR`, `WARNING` y `PROGRESS`. **Cada `WARNING` incrementa `warning_count`**.
@@ -560,7 +573,7 @@ Qué hace, en orden:
 4. Anota la extensión en `NPT.extended` (así la cola normal no confunde el `nsteps` extendido con una discrepancia con el `.mdp`).
 5. Continúa con `mdrun -cpi NPT.cpt` (anexa a los archivos existentes), verifica que el estado sea `COMPLETED` y vuelve a extraer las energías.
 
-`--extend-ps` está en **picosegundos**. El log se guarda en `simulation_log_extend_<fecha>.log`. Los códigos de salida son `0`, `1` o `2` como arriba.
+`--extend-ps` está en **picosegundos**. El log se guarda en `simulation_log_extend_YYYY.MM.DD_HH.MM.SS.log`. Los códigos de salida son `0`, `1` o `2` como arriba.
 
 ## Pruebas recomendadas
 
@@ -622,10 +635,10 @@ Sim 2/5 en curso · 1/5 procesadas (20%)
 
 ## Archivos de Log
 
-`simulation_log_YYYYMMDD_HHMMSS.log` contiene banners, comandos ejecutados, la salida completa de GROMACS (incluida la de `mdrun -v`), tiempos, errores, advertencias, el estado de la cola tras cada simulación y el resumen final.
+`simulation_log_YYYY.MM.DD_HH.MM.SS.log` contiene banners, comandos ejecutados, la salida completa de GROMACS (incluida la de `mdrun -v`), tiempos, errores, advertencias, el estado de la cola tras cada simulación y el resumen final.
 
 ```bash
-tail -f simulation_log_20260115_104500.log
+tail -f simulation_log_2026.01.15_10.45.00.log
 ```
 
 ## Dependencias
